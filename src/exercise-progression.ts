@@ -1,7 +1,7 @@
 import { setActual } from './guided-workout'
 import type { Exercise, ExerciseFeedback, Performance, Session } from './workouts'
 
-export type ExerciseReference = Pick<Exercise, 'id' | 'name'>
+export type ExerciseReference = Pick<Exercise, 'id' | 'name' | 'progressionId'>
 export interface RecordedSet { index: number; actual: Performance }
 export interface ExerciseResult {
   sessionId: string
@@ -22,16 +22,19 @@ export function earlierWorkouts(sessions: readonly Session[], date: string | und
 
 export function recentExerciseResults(sessions: readonly Session[], exercises: readonly ExerciseReference[], exerciseIndex: number) {
   const exercise = exercises[exerciseIndex]
+  const identity = exercise.progressionId ?? exercise.id
   const name = normalizedName(exercise.name)
-  const useName = name && exercises.filter(item => normalizedName(item.name) === name).length === 1
+  const useName = exercise.progressionId === undefined && name
+    && exercises.filter(item => normalizedName(item.name) === name).length === 1
   const results: ExerciseResult[] = []
 
   for (const session of sessions) {
-    const byId = session.exercises.filter(item => item.id === exercise.id)
-    // Imports and copied weeks can assign new IDs. A duplicate name cannot identify a row reliably.
-    const matches = byId.length || !useName ? byId : session.exercises.filter(item => normalizedName(item.name) === name)
+    const byIdentity = session.exercises.filter(item => (item.progressionId ?? item.id) === identity)
+    const matches = byIdentity.length || !useName ? byIdentity : session.exercises.filter(item => normalizedName(item.name) === name)
     if (matches.length !== 1) continue
     const recorded = matches[0]
+    // Preserve unique-name matching for legacy data with no copy link on either row.
+    if (!byIdentity.length && recorded.progressionId !== undefined) continue
     const slots = session.guidance?.sets[session.exercises.indexOf(recorded)]
     const sets = slots ? slots.flatMap((slot, index) => {
       const actual = setActual(slot)

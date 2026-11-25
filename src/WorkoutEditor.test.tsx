@@ -1,12 +1,13 @@
 import 'fake-indexeddb/auto'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { draftKey } from './guided-workout'
 import { openDatabase, SessionStore } from './storage'
 import { demoPlan, plannedSets, type Plan } from './workouts'
 
-afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks() })
+beforeEach(() => vi.setSystemTime(new Date(2026, 10, 23, 12)))
+afterEach(() => { cleanup(); localStorage.clear(); vi.useRealTimers(); vi.restoreAllMocks() })
 
 function workoutStore() {
   const name = `editor-${crypto.randomUUID()}`
@@ -120,6 +121,7 @@ test('the editor protects an unsaved guided draft and changing the plan leaves a
   expect(valueOf('DB Deadlift set 2 pounds')).toBe('59')
   click('Back to plan')
   change('Workout date', '2026-01-09')
+  change('Workout weekday', '1')
   click('Start Workout')
   expect(screen.getByRole('heading', { name: 'Dumbbell hinge' })).toBeDefined()
   click('Next Set')

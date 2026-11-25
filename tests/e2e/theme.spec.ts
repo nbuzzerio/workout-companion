@@ -1,6 +1,10 @@
 import { expect, test } from '@playwright/test'
 import { appConfig } from '../../config/app.ts'
 
+test.beforeEach(async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 10, 23, 12))
+})
+
 test('System uses the light palette on a light device', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'light' })
   await page.goto(appConfig.basePath)

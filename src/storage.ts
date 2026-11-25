@@ -46,8 +46,8 @@ export class SessionStore {
       const copies = current.days.filter(day => !day.blockedBy).flatMap(({ destinationDate, workouts }) =>
         workouts.map(({ name, weekday, demo, exercises }) => createPlan({
           name, weekday, demo, workoutDate: destinationDate,
-          exercises: exercises.map(({ name, sets, prescription, musclesSource, coachNotes }) => ({
-            id: crypto.randomUUID(), name, sets,
+          exercises: exercises.map(({ id, progressionId, name, sets, prescription, musclesSource, coachNotes }) => ({
+            id: crypto.randomUUID(), progressionId: progressionId ?? id, name, sets,
             ...(prescription !== undefined && { prescription }),
             ...(musclesSource !== undefined && { musclesSource }),
             ...(coachNotes !== undefined && { coachNotes }),

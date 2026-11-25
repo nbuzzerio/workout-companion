@@ -1,11 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { draftKey, skipSets, startGuidedWorkout } from './guided-workout'
 import { SessionStore } from './storage'
 import { createSession, demoPlan, type Plan, type Session } from './workouts'
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear() })
+beforeEach(() => vi.setSystemTime(new Date(2026, 10, 23, 12)))
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); localStorage.clear() })
 
 function memoryStore(plans = [demoPlan]) {
   const store = new SessionStore()

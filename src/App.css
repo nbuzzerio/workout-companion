@@ -24,16 +24,20 @@ small { display: block; font-size: .68rem; font-weight: 450; margin-top: 4px; }
 .week-calendar button { display: flex; flex-direction: column; gap: 8px; text-align: left; padding: 10px 8px; }
 .calendar-date, .calendar-entry { display: block; width: 100%; }
 .calendar-date time, .calendar-entry span { display: block; font-weight: 550; font-size: .8rem; }
+.calendar-marker { display: block; font-size: .72rem; }
 .calendar-date time, .calendar-entry { opacity: .92; }
 .calendar-entry { padding-top: 6px; border-top: 1px solid currentColor; font-size: .78rem; }
 .calendar-entry [data-workout-status="Completed"] { font-weight: 750; }
 .week-calendar button:not([aria-pressed="true"]) [data-workout-status="Completed"] { color: var(--success); }
-.week-calendar button:not([aria-pressed="true"]) [data-workout-status="Outstanding"] { color: var(--status-warning); }
+.week-calendar button:not([aria-pressed="true"]) [data-workout-status="Planned"] { color: var(--status-warning); }
 .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 28px; align-items: start; }
 .plan-heading { display: flex; justify-content: space-between; align-items: start; gap: 16px; }
 .plan-date-controls { display: flex; align-items: start; flex-wrap: wrap; gap: 10px; }
-.plan-date-controls select { min-height: 44px; max-width: 100%; margin-top: 5px; padding: 8px; border: 1px solid var(--control-border); border-radius: 8px; color: var(--text); background: var(--control-bg); font: inherit; font-size: 1rem; }
-.plan-heading h2 { overflow-wrap: anywhere; }
+.plan-date-controls select { display: block; min-height: 44px; max-width: 100%; margin-top: 5px; padding: 8px; border: 1px solid var(--control-border); border-radius: 8px; color: var(--text); background: var(--control-bg); font: inherit; font-size: 1rem; }
+.plan-selection { min-width: 0; overflow-wrap: anywhere; }
+.plan-selected-date { margin: 0; color: var(--muted); font-size: .86rem; }
+.plan-selected-date time { display: block; margin-top: 2px; color: var(--text); font-weight: 650; }
+.plan-heading h2 { margin-bottom: 8px; overflow-wrap: anywhere; }
 .plan-progress { margin: 0 0 8px; color: var(--muted); font-size: .86rem; }
 label { font-size: .76rem; font-weight: 650; display: block; }
 input { width: 100%; min-width: 0; display: block; margin-top: 5px; background: var(--control-bg); color: var(--text); font-size: 1rem; font-weight: 500; }

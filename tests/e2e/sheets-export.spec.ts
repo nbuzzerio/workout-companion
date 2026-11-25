@@ -15,6 +15,7 @@ test('previews and copies a completed workout, then re-exports it unchanged afte
   await page.setViewportSize({ width: 320, height: 640 })
   await page.goto(appConfig.basePath)
   await page.getByLabel('Workout date').fill(date)
+  await page.getByLabel('Workout weekday').selectOption('1')
   await page.getByRole('button', { name: 'Start Workout' }).click()
   const exportWorkout = page.getByRole('button', { name: 'Export to Google Sheets' })
   await expect(exportWorkout).toHaveCount(0)

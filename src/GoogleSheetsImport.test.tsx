@@ -189,6 +189,7 @@ test('cancels reviewed imports, protects recovered drafts, and rechecks active s
   click('Discard unsaved changes')
   click('OK')
 
+  change('Workout weekday', '1')
   reviewSheet()
   const active = await act(() => store.save(startGuidedWorkout(demoPlan, date)))
   click('Confirm import')

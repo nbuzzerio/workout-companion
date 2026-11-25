@@ -57,6 +57,24 @@ test('matches unique names across plans and keeps same-name exercise rows distin
   expect(recentExerciseResults([byName, duplicate], current.slice(0, 1), 0).map(result => result.sessionId)).toEqual(['name'])
 })
 
+test('uses copied exercise identity after a rename and excludes unrelated same-name results', () => {
+  const current = [{ ...exercise('new-copy', 'Squat'), progressionId: 'source-a' }]
+  const source = session('source', '2026-11-02', [exercise('source-a', 'Squat', 35), exercise('source-b', 'Squat', 55)])
+  const priorCopy = session('copy', '2026-11-09', [
+    { ...exercise('copy-b', 'Squat', 65), progressionId: 'source-b' },
+    { ...exercise('copy-a', 'Renamed squat', 42), progressionId: 'source-a' },
+  ])
+  const unrelated = session('unrelated', '2026-11-10', [exercise('other', 'Squat', 85)])
+  const unrelatedCopy = session('unrelated-copy', '2026-11-11', [
+    { ...exercise('other-copy', 'Squat', 95), progressionId: 'other' },
+  ])
+
+  const results = recentExerciseResults([unrelatedCopy, unrelated, priorCopy, source], current, 0)
+  expect(results.map(result => [result.sessionId, result.sets[0].actual])).toEqual([['copy', weight(42)], ['source', weight(35)]])
+  expect(recentExerciseResults([unrelatedCopy, priorCopy], source.exercises.slice(0, 1), 0).map(result => result.sessionId))
+    .toEqual(['copy'])
+})
+
 test('retains saved feedback when there are no sets and skips empty feedback', () => {
   const current = [exercise('a', 'Squat')]
   const note = session('note', '2026-11-05', [{ ...current[0], sets: [], feedback: { rir: '0', painNotes: 'Stopped early' } }])

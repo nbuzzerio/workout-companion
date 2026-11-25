@@ -17,7 +17,7 @@ import { SyncStore } from './sync-store'
 import { same } from './sync'
 import { WeeklyPlanner } from './WeeklyPlanner'
 import { WeekReusePreview } from './WeekReusePreview'
-import { buildWeek, dayFor, hasTargets, matchesWorkout, moveDate, weekdays, workoutStatus, type WeekDay, type WeekReuseReview } from './weekly-planning'
+import { buildWeek, calendarWeekday, dayFor, formatDay, formatWeekRange, hasTargets, matchesWorkout, moveDate, selectDayPlan, weekdays, workoutStatus, type WeekReuseReview } from './weekly-planning'
 import './App.css'
 
 const defaultStore = new SessionStore()
@@ -27,6 +27,7 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 type ImportDestination = { date: string; weekday: Plan['weekday']; previous?: Plan }
 type Editor = { kind: 'plan'; plan: Plan } | { kind: 'schedule'; plan: Plan; template?: Plan } | { kind: 'results'; session: Session }
   | ({ kind: 'sheets' } & ImportDestination) | { kind: 'import'; plan: Plan; previous?: Plan } | { kind: 'reuse'; initialDate: string }
+type Selection = { date: string; planId?: string; weekday?: Plan['weekday'] }
 
 function readRecovery(): { draft?: WorkoutDraft; error: string } {
   try {
@@ -58,11 +59,12 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   const syncStore = useMemo(() => new SyncStore(store.open), [store])
   const [initialRecovery] = useState(readRecovery)
   const [recoveryError, setRecoveryError] = useState(initialRecovery.error)
-  const [date, setDate] = useState(() => initialRecovery.draft?.session.date ?? today())
-  const [weekday, setWeekday] = useState<Plan['weekday']>(demoPlan.weekday)
+  const [selection, setSelection] = useState<Selection>(() => ({
+    date: initialRecovery.draft?.session.date ?? today(), planId: initialRecovery.draft?.session.planId,
+  }))
+  const [previewWeekday, setPreviewWeekday] = useState<Plan['weekday']>()
   const [records, setRecords] = useState<Session[]>([])
   const [plans, setPlans] = useState<Plan[]>([demoPlan])
-  const [planId, setPlanId] = useState(demoPlan.id)
   const [draft, setDraft] = useState<WorkoutDraft | undefined>(initialRecovery.draft)
   const [message, setMessage] = useState(initialRecovery.draft ? 'Recovered draft on this device.' : '')
   const [error, setError] = useState(initialRecovery.error)
@@ -74,17 +76,16 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   const [confirmation, setConfirmation] = useState<{ message: string; onConfirm: () => void }>()
   const saving = useRef(false)
   const session = draft?.session
+  const { date } = selection
 
   const requestConfirmation: RequestConfirmation = (message, onConfirm) => setConfirmation({ message, onConfirm })
 
-  function restore(recovered: WorkoutDraft, rows: Session[], savedPlans: Plan[]) {
+  function restore(recovered: WorkoutDraft, rows: Session[]) {
     const saved = committedDraft(recovered, rows)
     const restored = saved ?? recovered.session
-    const linked = savedPlans.find(plan => plan.id === restored.planId)
     setDraft(saved ? { session: saved } : recovered)
-    setDate(restored.date)
-    if (linked) setPlanId(linked.id)
-    setWeekday(sessionWeekday(restored, linked))
+    setSelection({ date: restored.date, planId: restored.planId })
+    setPreviewWeekday(undefined)
     setDirty(!saved)
     setMessage(saved ? 'Reopened saved workout.' : 'Recovered draft on this device.')
     if (saved) {
@@ -131,7 +132,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
           setRecords(rows)
           setPlans(savedPlans)
           const recovered = initialRecovery.draft
-          if (recovered) restore(recovered, rows, savedPlans)
+          if (recovered) restore(recovered, rows)
         }
       } catch (error) {
         if (active) setError(`Storage unavailable: ${(error as Error).message} Retry when ready.`)
@@ -163,7 +164,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
       const next = readRecovery()
       setRecoveryError(next.error)
       setError(next.error)
-      if (next.draft && !session) restore(next.draft, rows, savedPlans)
+      if (next.draft && !session) restore(next.draft, rows)
     } catch (error) {
       setError(`Storage unavailable: ${(error as Error).message} Your current edits remain on screen.`)
     } finally { setBusy(false) }
@@ -207,11 +208,12 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   }
 
   function reopen(saved: Session) {
-    const linked = plans.find(plan => plan.id === saved.planId)
     setDraft({ session: saved })
-    setDate(saved.date)
-    if (linked) setPlanId(linked.id)
-    setWeekday(sessionWeekday(saved, linked))
+    setSelection({
+      date: saved.date, planId: saved.planId,
+      weekday: saved.date === date && saved.planId === plan?.id ? selection.weekday : undefined,
+    })
+    setPreviewWeekday(undefined)
     setMessage('Reopened saved session.')
     setError('')
   }
@@ -276,7 +278,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
       if (recovery.draft) throw new Error('A workout draft is open. Save or discard it before scheduling.')
       const saved = await store.schedulePlan({ ...plan, exercises }, template)
       setPlans(plans => [...plans.filter(plan => plan.id !== saved.id), saved])
-      setPlanId(saved.id)
+      setSelection({ date: saved.workoutDate!, planId: saved.id })
       setMessage(`Workout plan saved for ${saved.workoutDate}.`)
     })
   }
@@ -289,10 +291,8 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
       const copies = await store.reuseWeek(review)
       setPlans(plans => [...plans.filter(plan => !copies.some(copy => copy.id === plan.id)), ...copies])
       const first = copies.find(hasTargets) ?? copies[0]
-      setDate(first.workoutDate!)
-      setWeekday(first.weekday)
-      setPlanId(first.id)
-      setMessage(`Copied ${copies.length} ${copies.length === 1 ? 'plan' : 'plans'} to the week of ${review.destinationStart}.`)
+      setSelection({ date: first.workoutDate!, planId: first.id })
+      setMessage(`Copied ${copies.length} ${copies.length === 1 ? 'plan' : 'plans'} to ${formatWeekRange(review.destinationStart, review.destinationEnd)}.`)
     })
   }
 
@@ -320,7 +320,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
       if (recovery.draft) throw new Error('A workout draft is open. Save or discard it before importing.')
       const saved = await store.saveImportedPlan({ ...plan, exercises }, previous)
       setPlans(plans => [...plans.filter(plan => plan.id !== saved.id), saved])
-      setPlanId(saved.id)
+      setSelection({ date: saved.workoutDate!, planId: saved.id })
       setMessage(`Workout plan imported for ${dayFor(saved.weekday)} · ${saved.workoutDate}.`)
     })
   }
@@ -343,6 +343,16 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
     onCancel: () => { if (editorDirty) requestConfirmation('Discard unsaved editor changes?', closeEditor); else closeEditor() },
   }
 
+  const currentDate = today()
+  const weekAnchor = moveDate(date, 0) ? date : currentDate
+  const selectedWeek = useMemo(() => buildWeek(weekAnchor, plans, records), [weekAnchor, plans, records])
+  const selectedDay = selectedWeek.find(day => day.date === date)
+  const dayPlan = selectedDay && selectDayPlan(selectedDay, selection.planId)
+  const sessionPlan = session && plans.find(plan => plan.id === session.planId)
+  const sessionDay = session && sessionWeekday(session, sessionPlan)
+  const weekday = (draft && previewWeekday) ?? selection.weekday ?? dayPlan?.weekday
+    ?? selectedDay?.weekday ?? calendarWeekday(currentDate)
+  const planId = selection.weekday === undefined ? dayPlan?.id : selection.planId
   const weeklyPlans = plans.filter(plan => !plan.workoutDate)
   const weeklyForDay = weeklyPlans.filter(plan => plan.weekday === weekday)
   const weeklyPlan = weeklyForDay.find(plan => plan.id === planId) ?? weeklyForDay[0]
@@ -350,11 +360,14 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   const datedForDay = datePlans.filter(plan => plan.weekday === weekday)
   const datePlan = datedForDay.find(plan => plan.id === planId) ?? datedForDay[0]
   const plan = datePlan ?? weeklyPlan
-  const day = dayFor(weekday)
-  const sessionPlan = session && plans.find(p => p.id === session.planId)
-  const sessionDay = session && dayFor(sessionWeekday(session, sessionPlan))
-  const showSession = Boolean(!editor && draft && (!loading || dirty) && (day === sessionDay || loading))
+  const showSession = Boolean(!editor && draft && (!loading || dirty) && (previewWeekday === undefined || previewWeekday === sessionDay))
   const hasSets = plan && hasTargets(plan)
+  const planStatus = plan ? workoutStatus(plan, date, records) : 'Rest day'
+  const planContext = [
+    selectedDay && (planStatus === 'Rest day' ? planStatus : `Training day · ${planStatus}`),
+    plan && (datePlan ? 'One-time plan' : 'Recurring plan'),
+    selectedDay && weekday !== selectedDay.weekday && `Workout weekday — ${weekdays[weekday]}`,
+  ].filter(Boolean).join(' · ')
   const activeForDay = records.find(row => row.date === date && row.status === 'active'
     && sessionWeekday(row, plans.find(plan => plan.id === row.planId)) === weekday)
   const active = plan && (records.find(row => row.status === 'active' && matchesWorkout(row, plan, date)) ?? (datePlan && activeForDay))
@@ -365,32 +378,19 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   const historyDate = showSession ? session?.date : historyPlan?.workoutDate ?? date
   const historyDemo = showSession ? session?.demo : historyPlan?.demo
   const history = earlierWorkouts(records, historyDate, historyDemo)
-  const sessionDays = <nav className="week" aria-label="Weekly day selector">{weekOrder.map(value => <button key={value} disabled={busy} aria-pressed={weekday === value} onClick={() => setWeekday(value)}>{dayFor(value)}<small>{
-    datePlans.some(plan => plan.weekday === value) ? 'Dated' : dayFor(value) === sessionDay ? 'Strength' : 'No plan'
+  const sessionDays = <nav className="week" aria-label="Weekly day selector">{weekOrder.map(value => <button key={value} disabled={busy}
+    aria-pressed={(previewWeekday ?? sessionDay) === value} onClick={() => setPreviewWeekday(value)}>{dayFor(value)}<small>{
+    datePlans.some(plan => plan.weekday === value) ? 'Dated' : value === sessionDay ? 'Strength' : 'No plan'
   }</small></button>)}</nav>
-  const currentDate = today()
-  const weekAnchor = moveDate(date, 0) ? date : currentDate
-  const selectedWeek = useMemo(() => buildWeek(weekAnchor, plans, records), [weekAnchor, plans, records])
 
-  function selectCalendarDay(entry: WeekDay) {
-    const training = entry.workouts.filter(workout => workout.status !== 'Rest day')
-    const options = training.length ? training : entry.workouts
-    const workout = options.find(({ plan }) => plan.workoutDate && plan.id === planId)
-      ?? options.find(({ plan }) => plan.workoutDate && plan.weekday === entry.weekday)
-      ?? options.find(({ plan }) => plan.workoutDate)
-      ?? options.find(({ plan }) => plan.id === planId)
-      ?? options[0]
-    setDate(entry.date)
-    setWeekday(workout?.plan.weekday ?? entry.weekday)
-    if (workout) setPlanId(workout.plan.id)
+  function selectWorkout(next: Selection) {
+    setSelection(next)
+    setDraft(undefined)
+    setPreviewWeekday(undefined)
     setMessage('')
     setError('')
   }
 
-  function navigateWeek(date: string) {
-    const entry = buildWeek(date, plans, records).find(day => day.date === date)
-    if (entry) selectCalendarDay(entry)
-  }
   const status = <p role="status" aria-live="polite">{message || 'Confirm a save to add your workout to local history.'}</p>
 
   return <main className={showSession ? 'runner runner-active' : 'runner'}>
@@ -401,9 +401,10 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
     </header>
     {confirmation && <ConfirmationDialog {...confirmation} onDismiss={() => setConfirmation(undefined)} />}
     <PwaStatus canReload={!dirty && !editorDirty && !busy && !loading && !recoveryError} />
-    {!showSession && !importing && (session?.demo ?? plan?.demo) && <aside className="demo"><strong>DEMO workspace</strong><span>Practice sessions use sample data. You can choose any workout date.</span></aside>}
+    {!showSession && !importing && editor?.kind !== 'reuse' && (session?.demo ?? plan?.demo) && <aside className="demo"><strong>DEMO workspace</strong><span>Practice sessions use sample data. To practice on another date, set Workout weekday to Monday.</span></aside>}
     {!editor && !draft && <WeeklyPlanner week={selectedWeek} selectedDate={date} today={currentDate}
-      disabled={busy || loading} onSelect={selectCalendarDay} onNavigate={navigateWeek}
+      selectedWorkout={plan && { plan, status: planStatus }}
+      disabled={busy || loading} onSelect={date => selectWorkout({ date })}
       onReuse={() => openEditor({ kind: 'reuse', initialDate: weekAnchor })} />}
     {!showSession && !editor && draft && sessionDays}
     <div className="workspace">
@@ -421,8 +422,8 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
             scheduling={editor.template ? 'override' : 'new'} onSave={exercises => saveScheduledWorkout(editor.plan, exercises, editor.template)} />
           : editor?.kind === 'results' ? <RecordedResultsEditor {...editorActions} session={editor.session}
             onSave={corrections => saveCorrections(editor.session, corrections)} />
-          : showSession && draft && sessionDay ? <>
-          <GuidedWorkout key={draft.session.id} draft={draft} day={sessionDay} history={history} busy={busy || loading} error={error}
+          : showSession && draft && sessionDay !== undefined ? <>
+          <GuidedWorkout key={draft.session.id} draft={draft} day={dayFor(sessionDay)} history={history} busy={busy || loading} error={error}
             onChange={keepDraft} onError={setError} onFinish={() => persist(true)} />
           <div className="actions session-actions">
             {draft.session.status === 'active' && <button disabled={busy || loading} onClick={() => persist(false)}>Save session</button>}
@@ -433,24 +434,32 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
           <div className="session-status">{status}</div>
         </> : <>
           <div className="plan-heading">
-            <div><p className="eyebrow">{day.toUpperCase()} / {datePlan ? 'ONE-TIME PLAN' : plan ? 'RECURRING PLAN' : 'REST DAY'}</p>
+            <div className="plan-selection" aria-live="polite" aria-atomic="true">
+              <p className="plan-selected-date">{selectedDay
+                ? <>Selected date <time dateTime={date}>{formatDay(date)}</time></>
+                : 'Choose a workout date'}</p>
               <h2>{plan?.name ?? 'No workout planned'}</h2>
-              {date && plan && <p className="plan-progress">{workoutStatus(plan, date, records)}</p>}</div>
+              {planContext && <p className="plan-progress">{planContext}</p>}
+            </div>
             <div className="plan-date-controls">
               <label>Workout date<input type="date" value={date} disabled={dirty || busy} onChange={e => {
-                setDate(e.target.value); setDraft(undefined); setMessage(''); setError('')
+                selectWorkout({ date: e.target.value })
               }} /></label>
               {!draft && <label>Workout weekday<select value={weekday} disabled={busy} onChange={e => {
-                setWeekday(Number(e.target.value) as Plan['weekday']); setMessage(''); setError('')
+                selectWorkout({ date, weekday: Number(e.target.value) as Plan['weekday'] })
               }}>{weekOrder.map(value => <option key={value} value={value}>{weekdays[value]}</option>)}</select></label>}
             </div>
           </div>
           {datedForDay.length > 1 && <label className="plan-picker">Dated workout<select value={datePlan?.id} disabled={dirty || busy} onChange={e => {
-            setPlanId(e.target.value); setMessage(''); setError('')
+            selectWorkout({ date, planId: e.target.value })
           }}>{datedForDay.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
           {!datePlan && weeklyPlans.length > 1 && <label className="plan-picker">Saved plan<select value={weeklyPlan?.id ?? ''} disabled={dirty || busy} onChange={e => {
             const selected = weeklyPlans.find(p => p.id === e.target.value)
-            if (selected) { setPlanId(selected.id); setDraft(undefined); setWeekday(selected.weekday); setMessage(''); setError('') }
+            const occurrence = selectedWeek.find(day => day.weekday === selected?.weekday)
+            if (selected && occurrence) {
+              const override = occurrence.workouts.find(({ plan }) => plan.workoutDate && plan.weekday === selected.weekday)
+              selectWorkout({ date: occurrence.date, planId: override?.plan.id ?? selected.id })
+            }
           }}>{!weeklyPlan && <option value="" disabled>Choose a recurring workout</option>}
             {weeklyPlans.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
           <div className="actions plan-actions">
@@ -460,6 +469,8 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
                 try {
                   const next = startGuidedWorkout(plan, date)
                   validateSession(next)
+                  setSelection({ ...selection, planId: plan.id })
+                  setPreviewWeekday(undefined)
                   keepDraft({ session: next })
                 } catch (error) { setError((error as Error).message) }
               }
@@ -479,7 +490,11 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
               }}>Import from Google Sheets</button>
           </div>
           {importBlocked && <p className="editor-context" id="import-blocked">{importBlocked}</p>}
-          {plan && !hasSets && <p>This plan has no sets.</p>}
+          {selectedDay && !draft && !hasSets && <p className="editor-context">
+            {plan && (datePlan ? 'This plan has no sets. Use Edit this date to add training targets.'
+              : 'This recurring plan has no sets. Use Schedule workout to add training for this date.')}
+            {!plan && 'Use Schedule workout or Import from Google Sheets to add training for this date.'}
+          </p>}
           {plan && plan.exercises.length > 0 && (datePlan || hasSets) && <ul className="plan-preview">{plan.exercises.map((exercise, index) => {
             const targets = plannedSets(exercise)
             if (!datePlan && !targets.length) return null
@@ -492,7 +507,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
           })}</ul>}
         </>}
       </section>
-      <aside className="history" aria-label="Saved sessions">
+      {editor?.kind !== 'reuse' && <aside className="history" aria-label="Saved sessions">
         <h2>On this device</h2><p>Saved workouts · {date}</p>
         {records.filter(row => row.date === date).length === 0 && <p>No saved sessions for this date.</p>}
         {records.filter(row => row.date === date).map(row => <button key={row.id} disabled={busy || dirty || loading || Boolean(editor) || (row.status === 'active' && Boolean(recoveryError))} onClick={() => reopen(row)}>
@@ -500,7 +515,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
         </button>)}
         {dirty && <p>Save your draft before opening another workout.</p>}
         <button disabled={busy || loading || Boolean(editor)} onClick={() => void refresh()}>Retry storage / refresh history</button>
-      </aside>
+      </aside>}
     </div>
     {showSession && sessionDays}
     {!showSession && !editor && <footer className="save-status">{status}{error && <p role="alert">{error}</p>}</footer>}
