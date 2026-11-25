@@ -9,7 +9,7 @@ const worker = vi.hoisted(() => ({ update: vi.fn(), waiting: true, offline: fals
 vi.mock('virtual:pwa-register/react', () => ({
   useRegisterSW: () => ({ needRefresh: [worker.waiting], offlineReady: [worker.offline], updateServiceWorker: worker.update }),
 }))
-afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks(); worker.waiting = true; worker.offline = false })
+afterEach(() => { cleanup(); localStorage.clear(); vi.useRealTimers(); vi.restoreAllMocks(); worker.waiting = true; worker.offline = false })
 
 test('a waiting worker only activates after an explicit allowed update', () => {
   const view = render(<PwaStatus canReload={false} />)
@@ -23,6 +23,7 @@ test('a waiting worker only activates after an explicit allowed update', () => {
 })
 
 test('the runner prevents an update while dirty, including partial machine input', async () => {
+  vi.setSystemTime(new Date(2026, 10, 23, 12))
   const store = new SessionStore()
   vi.spyOn(store, 'ensurePlan').mockResolvedValue(undefined)
   vi.spyOn(store, 'list').mockResolvedValue([])

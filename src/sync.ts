@@ -10,7 +10,7 @@ const version = z.string().regex(/^[1-9][0-9]{0,14}$/)
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/)
 const numeric = z.number().finite().nonnegative()
 const exercise = z.object({
-  id, name: z.string().min(1), sets: z.array(standardPerformanceSchema).max(100),
+  id, progressionId: id.optional(), name: z.string().min(1), sets: z.array(standardPerformanceSchema).max(100),
   prescription: z.array(performanceSchema).max(100).optional(), musclesSource: z.string().optional(),
 }).passthrough()
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v => { const d = new Date(`${v}T12:00:00Z`); return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === v })

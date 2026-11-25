@@ -42,7 +42,15 @@ export const exerciseFeedbackSchema = z.object({
 export type ExerciseFeedback = z.infer<typeof exerciseFeedbackSchema>
 // Version 1 sync accepts weight, machine and hold in sets. A richer plan
 // supplies its full prescription in the optional exercise field.
-export interface Exercise { id: string; name: string; sets: StandardPerformance[]; prescription?: Performance[]; musclesSource?: string }
+export interface Exercise {
+  id: string
+  // Reused rows get new IDs and retain the original exercise's progression identity.
+  progressionId?: string
+  name: string
+  sets: StandardPerformance[]
+  prescription?: Performance[]
+  musclesSource?: string
+}
 export interface PlanExercise extends Exercise { coachNotes?: string }
 export interface SessionExercise extends Exercise { feedback?: ExerciseFeedback }
 export interface Plan { version: 1; id: string; name: string; weekday: 0 | 1 | 2 | 3 | 4 | 5 | 6; demo: boolean; exercises: PlanExercise[]; workoutDate?: string }

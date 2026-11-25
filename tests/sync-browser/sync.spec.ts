@@ -19,6 +19,10 @@ async function connect(page: Page, name: string, create = false) {
   await page.getByRole('button', { name: 'Reconcile downloaded records' }).click()
 }
 function syncButton(page: Page) { return page.locator('header').getByRole('button', { name: 'Sync', exact: true }) }
+async function startDemo(page: Page) {
+  await page.getByLabel('Workout weekday').selectOption('1')
+  await page.getByRole('button', { name: 'Start Workout' }).click()
+}
 async function retry(page: Page) {
   await syncButton(page).click()
   await expect(syncButton(page)).toBeEnabled()
@@ -38,7 +42,7 @@ test('two browsers: consent, online login, offline saves, refresh, conflict and 
   const ca = await browser.newContext(), cb = await browser.newContext(); const a = await ca.newPage(), b = await cb.newPage()
   const origin = 'http://127.0.0.1:5174'; let beforeConsent = 0
   a.on('request', r => { const url = new URL(r.url()); expect(url.origin).toBe(origin); if (url.pathname.endsWith('/exchange')) beforeConsent++ })
-  await a.goto('/apps/workout/'); await a.getByRole('button', { name: 'Start Workout' }).click(); await confirmAction(a, 'Save session'); await expect(a.getByRole('status')).toHaveText('Saved on this device.')
+  await a.goto('/apps/workout/'); await startDemo(a); await confirmAction(a, 'Save session'); await expect(a.getByRole('status')).toHaveText('Saved on this device.')
   expect(beforeConsent).toBe(0)
   const name = `Synthetic ${Date.now()}`; await connect(a, name, true); await expect.poll(() => pending(a)).toBe(0)
   await b.goto('/apps/workout/'); await connect(b, name)
@@ -106,7 +110,7 @@ test('one mobile header button uploads and downloads, then foreground and period
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.screenshot({ path: info.outputPath('mobile-header.png') })
   await remotePlan('Manual download')
-  await page.getByRole('button', { name: 'Start Workout' }).click()
+  await startDemo(page)
   await confirmAction(page, 'Save session')
   await expect(page.locator('.sync-state')).toHaveText('Changes pending')
   const write = page.waitForRequest(r => r.url().endsWith('/exchange') && r.postDataJSON().changes.some((c: { kind: string }) => c.kind === 'session'))
@@ -159,7 +163,7 @@ test('multiple tabs serialize exchanges and retain saves when coordinator closes
   context.on('request', r => { if (new URL(r.url()).pathname.endsWith('/exchange')) { tracked.add(r); inFlight++; maximum = Math.max(maximum, inFlight) } })
   context.on('requestfinished', r => { if (tracked.delete(r)) inFlight-- }); context.on('requestfailed', r => { if (tracked.delete(r)) inFlight-- })
   await Promise.all([retry(a), retry(b)])
-  await b.getByRole('button', { name: 'Start Workout' }).click(); await confirmAction(b, 'Save session'); await a.close(); await retry(b)
+  await startDemo(b); await confirmAction(b, 'Save session'); await a.close(); await retry(b)
   await expect.poll(() => pending(b)).toBe(0); expect(maximum).toBeLessThanOrEqual(1)
   await context.close()
 })
@@ -179,7 +183,7 @@ test('idle tabs do not trigger sync traffic in each other, but a confirmed save 
     await b.waitForTimeout(12_000)
     await info.attach('idle-http-requests', { body: JSON.stringify(traffic, null, 2), contentType: 'application/json' })
     expect(traffic).toEqual([])
-    await a.getByRole('button', { name: 'Start Workout' }).click()
+    await startDemo(a)
     await confirmAction(a, 'Save session')
     await expect.poll(() => pending(a), { timeout: 5000 }).toBe(0)
     expect(traffic.some(r => r.path.endsWith('/exchange'))).toBe(true)
@@ -196,7 +200,7 @@ test('login and restored authentication without consent never exchange workouts'
   try {
     const page = await context.newPage()
     const exchanges: string[] = []; context.on('request', r => { if (/\/(exchange|common\/changes)$/.test(new URL(r.url()).pathname)) exchanges.push(r.url()) })
-    await page.goto('/apps/workout/'); await page.getByRole('button', { name: 'Start Workout' }).click(); await confirmAction(page, 'Save session')
+    await page.goto('/apps/workout/'); await startDemo(page); await confirmAction(page, 'Save session')
     await expect.poll(() => pending(page)).toBe(2)
     const before = (await localState(page)).syncOutbox
     await panel(page)
@@ -256,7 +260,7 @@ test('pause in another tab retains a server-accepted in-flight write, survives r
         await held; await route.fulfill({ response }).catch(() => {})
       } else await route.continue()
     })
-    await a.getByRole('button', { name: 'Start Workout' }).click(); await confirmAction(a, 'Save session')
+    await startDemo(a); await confirmAction(a, 'Save session')
     await syncButton(a).click()
     await expect.poll(() => accepted).toBe(true)
     await expect(a.locator('.sync-state')).toHaveText('Syncing')
@@ -286,7 +290,7 @@ test('a full browser-process restart preserves offline pending data through auth
     const auth = await (await context.request.get('/api/v1/auth/session')).json()
     expect((await context.request.post('/api/v1/auth/logout', { data: {}, headers: { Origin: 'http://127.0.0.1:5174', 'X-CSRF-Token': auth.csrfToken } })).status()).toBe(204)
     await context.setOffline(true)
-    await page.getByRole('button', { name: 'Start Workout' }).click(); await confirmAction(page, 'Save session')
+    await startDemo(page); await confirmAction(page, 'Save session')
     await expect.poll(() => pending(page)).toBe(1); const before = (await localState(page)).syncOutbox
     await context.close()
     context = await chromium.launchPersistentContext(profile, options); await context.setOffline(true)
@@ -307,7 +311,7 @@ test('supervised export recovery preserves records and labels, refuses an existi
   const source = await browser.newContext(); const recovered = await browser.newContext(); let service: Awaited<ReturnType<typeof startRecoveryServer>> | undefined
   try {
     const page = await source.newPage()
-    await page.goto('/apps/workout/'); await page.getByRole('button', { name: 'Start Workout' }).click()
+    await page.goto('/apps/workout/'); await startDemo(page)
     for (let i = 0; i < 3; i++) {
       await page.getByRole('button', { name: 'Skip Exercise', exact: true }).click()
       await page.getByRole('button', { name: 'Confirm Skip Exercise' }).click()

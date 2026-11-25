@@ -27,6 +27,7 @@ test('planning and guided training show saved progression offline in mobile dark
   recent = { ...recent, revision: 1, status: 'completed' }
 
   await page.setViewportSize({ width: 320, height: 720 })
+  await page.clock.setFixedTime(new Date(2026, 10, 23, 12))
   await page.goto(appConfig.basePath)
   const start = page.getByRole('button', { name: 'Start Workout' })
   await expect(start).toBeEnabled()

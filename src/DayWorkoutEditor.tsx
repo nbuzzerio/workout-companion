@@ -57,7 +57,7 @@ export function DayWorkoutEditor({ plan, history, weekday, importing, replacing,
   })))
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { heading.current?.focus() }, [])
-  const exerciseReferences = exercises.map(({ exercise, name }) => ({ id: exercise.id, name }))
+  const exerciseReferences = exercises.map(({ exercise: { id, progressionId }, name }) => ({ id, progressionId, name }))
 
   const edit = (next: ExerciseDraft[]) => { setExercises(next); onChange() }
   const update = (index: number, next: ExerciseDraft) => edit(exercises.map((item, i) => i === index ? next : item))

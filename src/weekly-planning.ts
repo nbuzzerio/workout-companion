@@ -3,12 +3,20 @@ import { assertDate, plannedSets, type Plan, type Session } from './workouts'
 export const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 export const dayFor = (weekday: number) => weekdays[weekday].slice(0, 3)
 
+const shortDay = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })
+const fullDay = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+const weekRange = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+const utcDate = (date: string) => new Date(`${date}T12:00:00Z`)
+
+export const formatDay = (date: string, style: 'short' | 'full' = 'full') => (style === 'short' ? shortDay : fullDay).format(utcDate(date))
+export const formatWeekRange = (first: string, last: string) => weekRange.formatRange(utcDate(first), utcDate(last))
+
 export function calendarWeekday(date: string): Plan['weekday'] {
-  return new Date(`${date}T12:00:00Z`).getUTCDay() as Plan['weekday']
+  return utcDate(date).getUTCDay() as Plan['weekday']
 }
 
 export function moveDate(date: string, days: number) {
-  const next = new Date(`${date}T12:00:00Z`)
+  const next = utcDate(date)
   if (!Number.isFinite(next.getTime())) return undefined
   next.setUTCDate(next.getUTCDate() + days)
   const value = next.toISOString().split('T')[0]
@@ -26,7 +34,7 @@ export function workoutStatus(plan: Plan, date: string, sessions: Session[]) {
   const saved = sessions.filter(row => matchesWorkout(row, plan, date))
   if (saved.some(row => row.status === 'completed')) return 'Completed'
   if (saved.some(row => row.status === 'active')) return 'In progress'
-  return 'Outstanding'
+  return 'Planned'
 }
 
 export function buildWeek(anchor: string, plans: Plan[], sessions: Session[]) {
@@ -49,6 +57,15 @@ export function buildWeek(anchor: string, plans: Plan[], sessions: Session[]) {
 }
 
 export type WeekDay = ReturnType<typeof buildWeek>[number]
+
+export function selectDayPlan(day: WeekDay, planId?: string) {
+  const training = day.workouts.filter(workout => workout.status !== 'Rest day')
+  const options = training.length ? training : day.workouts
+  return (day.workouts.find(({ plan }) => plan.id === planId)
+    ?? options.find(({ plan }) => plan.workoutDate && plan.weekday === day.weekday)
+    ?? options.find(({ plan }) => plan.workoutDate)
+    ?? options[0])?.plan
+}
 
 function weekStart(date: string) {
   if (moveDate(date, 0) !== date) return undefined
