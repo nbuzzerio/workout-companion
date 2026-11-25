@@ -17,6 +17,7 @@ import { SyncStore } from './sync-store'
 import { same } from './sync'
 import { WeeklyPlanner } from './WeeklyPlanner'
 import { WeekReusePreview } from './WeekReusePreview'
+import { MuscleHeatmap } from './MuscleHeatmap'
 import { buildWeek, dayFor, hasTargets, matchesWorkout, moveDate, weekdays, workoutStatus, type WeekDay, type WeekReuseReview } from './weekly-planning'
 import './App.css'
 
@@ -504,6 +505,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
     </div>
     {showSession && sessionDays}
     {!showSession && !editor && <footer className="save-status">{status}{error && <p role="alert">{error}</p>}</footer>}
+    {!showSession && !editor && <MuscleHeatmap />}
   </main>
 }
 export default App

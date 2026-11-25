@@ -1,0 +1,131 @@
+.muscle-heatmap {
+  margin-top: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.muscle-heatmap > summary {
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: inherit;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.muscle-diagram {
+  display: grid;
+  grid-template-columns: minmax(0, 22rem) minmax(0, 28rem);
+  gap: clamp(16px, 4vw, 32px);
+  align-items: start;
+  justify-content: center;
+  padding: clamp(12px, 3vw, 24px);
+  border-top: 1px solid var(--border);
+}
+
+.muscle-map {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 12px;
+  background: var(--inset);
+  border-radius: 8px;
+}
+
+.muscle-view-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.muscle-view-buttons button { min-width: 76px; padding: 8px 14px; }
+.muscle-diagram button { min-height: 48px; }
+.muscle-figure { width: min(100%, 216px); margin: 0; }
+.muscle-figure svg { display: block; width: 100%; touch-action: manipulation; }
+.muscle-figure figcaption { margin-top: 4px; text-align: center; overflow-wrap: anywhere; }
+
+.muscle-body {
+  fill: light-dark(#f4e7db, #30271f);
+  stroke: light-dark(#806c5e, #d0b6a3);
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+
+.muscle-contours {
+  fill: none;
+  stroke: light-dark(#a68c7b, #a98c78);
+  stroke-linecap: round;
+  stroke-width: 1.2;
+}
+
+.muscle-diagram [data-intensity="none"] { --muscle-intensity: #a3a3a3; }
+.muscle-diagram [data-intensity="low"] { --muscle-intensity: #f2d04f; }
+.muscle-diagram [data-intensity="medium"] { --muscle-intensity: #f39242; }
+.muscle-diagram [data-intensity="high"] { --muscle-intensity: #e05e59; }
+
+.muscle-figure [data-muscle-region] {
+  fill: var(--muscle-intensity);
+  stroke: #30271f;
+  stroke-linejoin: round;
+  stroke-width: 1.1;
+  cursor: pointer;
+}
+
+.muscle-figure [data-muscle-region][data-active="true"] {
+  stroke-width: 2.8;
+  stroke-dasharray: 4 2;
+}
+
+.muscle-figure [data-muscle-region][data-active="false"]:hover { stroke-width: 2; }
+.muscle-region-picker p { margin: 0 0 12px; color: var(--muted); }
+
+.muscle-region-buttons {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.muscle-region-buttons button { display: grid; gap: 2px; text-align: left; padding: 6px 10px; overflow-wrap: anywhere; }
+.muscle-region-intensity { display: flex; align-items: center; gap: 6px; font-size: .875rem; font-weight: 500; }
+.muscle-intensity-swatch {
+  display: inline-block;
+  flex: none;
+  width: .85rem;
+  height: .85rem;
+  border: 1px solid #4b4b4b;
+  border-radius: 3px;
+  background: var(--muscle-intensity);
+}
+
+.muscle-diagram button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.muscle-diagram button[aria-pressed="true"]:hover { background: var(--accent-hover); }
+
+.muscle-intensity-picker { margin-top: 14px; }
+.muscle-intensity-picker legend { padding: 0; font-weight: 700; }
+.muscle-intensity-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 4px; }
+.muscle-intensity-choices label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 48px;
+  padding: 6px 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  background: var(--control-bg);
+  font-size: .9375rem;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.muscle-intensity-choices label:has(input:checked) { border-color: currentColor; box-shadow: inset 0 0 0 1px currentColor; }
+.muscle-intensity-choices label:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
+.muscle-intensity-choices input { flex: none; width: 16px; height: 16px; min-height: 0; margin: 0; padding: 0; cursor: pointer; }
+.muscle-intensity-choices label:has(input:focus-visible) input { outline: none; }
+.muscle-clear { margin-top: 12px; }
+
+@media (max-width: 660px) {
+  .muscle-diagram { grid-template-columns: minmax(0, 1fr); }
+  .muscle-figure { width: min(100%, clamp(168px, 44vw, 192px)); }
+}
+
+@media (forced-colors: active) {
+  .muscle-figure svg { forced-color-adjust: none; }
+  .muscle-body { fill: Canvas; stroke: CanvasText; }
+  .muscle-contours { stroke: GrayText; }
+  .muscle-intensity-swatch { forced-color-adjust: none; }
+  .muscle-diagram button[aria-pressed="true"] { border: 2px solid Highlight; }
+}
