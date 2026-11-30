@@ -1,17 +1,18 @@
 import { appConfig } from '../config/app'
 
 export const syncStores = ['syncSettings', 'syncMeta', 'syncOutbox', 'syncConflicts', 'syncRemote', 'syncBackups', 'syncPeople', 'syncSpaces']
-export const allStores = ['plans', 'sessions', ...syncStores]
+export const allStores = ['plans', 'sessions', 'journals', ...syncStores]
 export async function openDatabase(name = appConfig.databaseName): Promise<IDBDatabase> {
   if (!globalThis.indexedDB) throw new Error('Local storage unavailable. Enable browser storage and retry.')
   return new Promise((resolve, reject) => {
     let blocked = false
-    const request = indexedDB.open(name, 2)
-    request.onupgradeneeded = () => {
+    const request = indexedDB.open(name, 3)
+    request.onupgradeneeded = event => {
       const db = request.result
       for (const name of ['plans', 'sessions']) if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: 'id' })
       for (const name of syncStores) if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: 'id' })
-      request.transaction!.objectStore('syncSettings').put({ id: 'settings', deviceId: crypto.randomUUID(), enabled: false, phase: 'local', cursor: null, commonCursor: null, failures: 0, nextRetry: 0 })
+      if (!db.objectStoreNames.contains('journals')) db.createObjectStore('journals', { keyPath: ['personId', 'date'] })
+      if (event.oldVersion < 2) request.transaction!.objectStore('syncSettings').put({ id: 'settings', deviceId: crypto.randomUUID(), enabled: false, phase: 'local', cursor: null, commonCursor: null, failures: 0, nextRetry: 0 })
     }
     request.onerror = () => reject(request.error)
     request.onblocked = () => { blocked = true; reject(new Error('Close other Workout Companion tabs and retry.')) }

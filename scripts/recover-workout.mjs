@@ -6,19 +6,23 @@ import { resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { planSchema, sessionSchema, associationsSchema, personSchema, spaceSchema } from '../src/sync.ts';
+import { journalSchema, localPersonId } from '../src/journal.ts';
 
 export function validateRecoveryExport(raw) {
   z.object({
     formatVersion: z.literal(2).optional(), plans: z.array(planSchema), sessions: z.array(sessionSchema),
     metadata: z.array(z.object({ id: z.string(), people: associationsSchema }).passthrough()),
-    people: z.array(personSchema).optional(), spaces: z.array(spaceSchema).optional(),
+    people: z.array(personSchema).optional(), spaces: z.array(spaceSchema).optional(), journals: z.array(journalSchema).optional(),
   }).passthrough().parse(raw);
   for (const rows of [raw.plans, raw.sessions, raw.metadata, raw.people ?? [], raw.spaces ?? []]) {
     if (new Set(rows.map(row => row.id)).size !== rows.length) throw Error('Duplicate identities in export; supervised review required.');
   }
   const known = new Set((raw.people ?? []).map(p => p.id));
-  const missingPeople = [...new Set(raw.metadata.flatMap(m => m.people.map(p => p.personId)))].filter(id => !known.has(id));
-  return { plans: raw.plans.length, sessions: raw.sessions.length, people: known.size, missingPeople };
+  const journals = raw.journals ?? [];
+  if (new Set(journals.map(row => row.personId + ':' + row.date)).size !== journals.length) throw Error('Duplicate journal entries for the same person and date.');
+  const associated = [...raw.metadata.flatMap(m => m.people.map(p => p.personId)), ...journals.map(row => row.personId).filter(id => id !== localPersonId)];
+  const missingPeople = [...new Set(associated)].filter(id => !known.has(id));
+  return { plans: raw.plans.length, sessions: raw.sessions.length, journals: journals.length, people: known.size, missingPeople };
 }
 
 // Self-contained so the exact tested function can run in the offline browser.
@@ -26,7 +30,7 @@ export function validateRecoveryExport(raw) {
 export function restoreNewDatabase(data, factory = globalThis.indexedDB) {
   return new Promise((resolve, reject) => {
     let created = false, failure;
-    const opening = factory.open('workout-companion', 2);
+    const opening = factory.open('workout-companion', 3);
     opening.onblocked = () => { failure = new Error('Existing database is open. Recovery refused; use a fresh browser profile.'); reject(failure); };
     opening.onupgradeneeded = event => {
       if (failure || event.oldVersion !== 0) { failure ??= new Error('An existing database was found. Recovery refused.'); opening.transaction.abort(); return; }
@@ -34,9 +38,11 @@ export function restoreNewDatabase(data, factory = globalThis.indexedDB) {
       try {
         const db = opening.result;
         for (const name of ['plans', 'sessions', 'syncSettings', 'syncMeta', 'syncOutbox', 'syncConflicts', 'syncRemote', 'syncBackups', 'syncPeople', 'syncSpaces']) db.createObjectStore(name, { keyPath: 'id' });
+        db.createObjectStore('journals', { keyPath: ['personId', 'date'] });
         const tx = opening.transaction;
         for (const row of data.plans) tx.objectStore('plans').add(row);
         for (const row of data.sessions) tx.objectStore('sessions').add(row);
+        for (const row of data.journals ?? []) tx.objectStore('journals').add(row);
         for (const row of data.people ?? []) tx.objectStore('syncPeople').add(row);
         for (const row of data.spaces ?? []) tx.objectStore('syncSpaces').add(row);
         for (const kind of ['plan', 'session']) for (const row of data[kind === 'plan' ? 'plans' : 'sessions']) {

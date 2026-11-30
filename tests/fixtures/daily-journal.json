@@ -1,0 +1,26 @@
+{
+  "formatVersion": 2,
+  "plans": [],
+  "sessions": [
+    {
+      "version": 1, "id": "journal-review-workout", "planId": "demo-monday-v1", "planWeekday": 1,
+      "date": "2026-11-23", "demo": true, "status": "completed", "revision": 1,
+      "exercises": [{ "id": "deadlift", "name": "DB Deadlift", "sets": [{ "kind": "weight", "pounds": 52, "reps": 8 }] }]
+    }
+  ],
+  "people": [
+    { "id": "3e697c79-85d5-4502-b352-ec36bfab4bb8", "displayName": "Alex", "serverVersion": "1", "archived": false },
+    { "id": "5018b9cf-6629-4bf1-9773-43551037b85e", "displayName": "Sam", "serverVersion": "1", "archived": false }
+  ],
+  "journals": [
+    {
+      "version": 1, "revision": "90d2a447-a980-42bd-8401-9722a96e0db1", "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8",
+      "date": "2026-11-23", "notes": "Steady on the last set.", "energy": 4
+    },
+    {
+      "version": 1, "revision": "c50ce08c-c050-41f0-98ac-224ad05761eb", "personId": "5018b9cf-6629-4bf1-9773-43551037b85e",
+      "date": "2026-11-24", "notes": "Morning walk.", "mobility": 4
+    }
+  ],
+  "metadata": []
+}

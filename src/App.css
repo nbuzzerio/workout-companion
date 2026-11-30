@@ -47,6 +47,19 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .history h2 { font-size: 1.1rem; }
 .history button { width: 100%; text-align: left; margin-bottom: 10px; font-size: .82rem; }
 .history p { color: var(--muted); }
+.day-sidebar { display: grid; gap: 20px; min-width: 0; }
+.daily-journal { padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow-wrap: anywhere; }
+.daily-journal h2 { margin: 0; font-size: 1.1rem; }
+.daily-journal > time { color: var(--muted); font-size: .85rem; }
+.daily-journal label { margin-top: 12px; }
+.daily-journal p, .journal-summary { margin: 12px 0; font-size: .9rem; }
+.journal-notes { white-space: pre-wrap; }
+.journal-summary div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0 8px; }
+.journal-summary dd { margin: 0; font-weight: 650; }
+.daily-journal select, .journal-editor select { display: block; width: 100%; min-height: 44px; margin-top: 5px; padding: 8px; border: 1px solid var(--control-border); border-radius: 8px; color: var(--text); background: var(--control-bg); font: inherit; font-size: 1rem; }
+.journal-ratings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; margin-top: 16px; }
+.journal-editor h2 { margin-bottom: 8px; }
+.journal-byline { margin-top: 0; }
 .save-status { margin-top: 28px; border-top: 1px solid var(--divider); padding-top: 16px; font-size: .85rem; }
 [role="alert"] { color: var(--error-text); background: var(--error-bg); border-left: 3px solid; padding: 12px; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
@@ -100,7 +113,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .skip-actions { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; }
 .skip-actions button { border-color: transparent; padding-inline: 8px; color: var(--secondary-text); font-size: .86rem; }
 .skip-form { margin-top: 14px; }
-.guide-card textarea, .day-editor textarea, .sheets-import textarea { resize: vertical; display: block; margin-top: 5px; width: 100%; padding: 8px 10px; border: 1px solid var(--control-border); border-radius: 8px; font: inherit; font-size: 1rem; color: var(--text); background: var(--control-bg); }
+.guide-card textarea, .day-editor textarea, .sheets-import textarea, .journal-editor textarea { resize: vertical; display: block; margin-top: 5px; width: 100%; padding: 8px 10px; border: 1px solid var(--control-border); border-radius: 8px; font: inherit; font-size: 1rem; color: var(--text); background: var(--control-bg); }
 .set-target dd, .summary-exercise li > div { white-space: pre-wrap; }
 .skip-notice { font-size: .88rem; color: var(--warning-text); }
 .skip-reason { display: block; white-space: pre-wrap; }

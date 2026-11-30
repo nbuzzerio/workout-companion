@@ -12,6 +12,8 @@ Requests contain `protocolVersion:1`, `appId:"workout"`, persistent device UUID,
 
 IndexedDB `workout-companion` upgrades additively from version 1 to 2. Original `plans` and `sessions` stores and IDs are unchanged. New stores hold settings/device identity, per-record server metadata, outbox, conflicts, staged remote records, preserved backups, People, and Spaces. All writes request strict transaction durability. Version-change handlers close old connections; blocked upgrades fail with a retry instruction, never a reset.
 
+Version 3 adds a daily journal store keyed by Person ID and calendar date. The local profile has a reserved ID for use before connecting a People directory. Journal entries use local backups, supervised recovery and cross-tab refresh. They stay on the device because the Workout V1 exchange accepts only plans and sessions.
+
 Confirmed local saves and outbox insertions share one transaction. Every queued intent receives an immutable UUID and a full saved snapshot. A record's first operation is materialized immediately; subsequent intents wait for their predecessor's accepted result to establish its exact base version. Once materialized, every retry uses the same structure, UUID, device and Space. No existing operation's base or payload is rewritten. Resolutions archive the superseded queue and create a new UUID.
 
 `Session.revision` remains local optimistic concurrency. When downloaded state replaces an existing session, its local revision advances to invalidate stale open editors; the exact wire snapshot is retained separately. Migration and fresh downloads do not rewrite historic revisions. Completed payload changes and remote deletions of local records require review.
