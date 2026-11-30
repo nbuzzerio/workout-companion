@@ -71,6 +71,29 @@ test('stale edits, stale deletions and invalid observations cannot replace a jou
   await expect(store.remove(original)).rejects.toThrow('changed')
 })
 
+test('quick observations append atomically to the selected day and retain notes, ratings and workout history', async () => {
+  const { open, store, workouts, sync } = device()
+  await sync.cacheDirectory([alex, sam], [])
+  await workouts.ensurePlan(demoPlan)
+  await workouts.complete(createSession(demoPlan, monday))
+  const before = await sync.view()
+  await store.save(alex.id, monday, { notes: 'First set.\nSecond set.', energy: 4, soreness: 2 })
+  const original = (await store.day(alex.id, monday)).entry!
+  const otherTab = new JournalStore(open)
+  await Promise.all([store.addNote(alex.id, monday, '  Good pace. '), otherTab.addNote(alex.id, monday, 'Last set.')])
+  const updated = (await store.day(alex.id, monday)).entry!
+  expect(updated.notes?.split('\n').slice(0, 2)).toEqual(['First set.', 'Second set.'])
+  expect(updated.notes?.split('\n').slice(2).sort()).toEqual(['Good pace.', 'Last set.'])
+  expect(updated).toMatchObject({ energy: 4, soreness: 2 })
+  expect(updated.revision).not.toBe(original.revision)
+  await expect(store.save(alex.id, monday, { notes: 'Stale editor' }, original)).rejects.toThrow('changed')
+  await expect(store.addNote(alex.id, monday, '  ')).rejects.toThrow('Enter a quick note')
+  expect((await store.day(sam.id, monday)).entry).toBeUndefined()
+  expect(await store.addNote(alex.id, tuesday, 'Rest day.')).toMatchObject({ personId: alex.id, date: tuesday, notes: 'Rest day.' })
+  expect((await store.day(alex.id, monday)).entry).toEqual(updated)
+  expect(await sync.view()).toEqual(before)
+})
+
 test('the v2 upgrade retains device identity, binding, pending work and history', async () => {
   const { name, store, sync } = device()
   const settings = { id: 'settings', deviceId: crypto.randomUUID(), enabled: true, phase: 'ready', spaceId: crypto.randomUUID(), cursor: 'page-7', commonCursor: 'people-2', failures: 0, nextRetry: 0 }

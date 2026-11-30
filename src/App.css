@@ -52,6 +52,16 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .daily-journal h2 { margin: 0; font-size: 1.1rem; }
 .daily-journal > time { color: var(--muted); font-size: .85rem; }
 .daily-journal label { margin-top: 12px; }
+.plan-journal { margin-top: 16px; }
+.journal-actions, .quick-note-panel { margin-top: 10px; }
+.journal-notice:not(:empty) { display: block; margin-top: 6px; color: var(--status-text); font-size: .88rem; }
+.quick-note-panel .journal-notes { max-height: 8em; overflow: auto; }
+.journal-dialog {
+  width: min(560px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto;
+  padding: clamp(14px, 4vw, 24px); border: 1px solid var(--control-border); border-radius: 14px;
+  color: var(--text); background: var(--surface); overflow-wrap: anywhere;
+}
+.journal-dialog::backdrop { color-scheme: inherit; background: var(--dialog-backdrop); }
 .daily-journal p, .journal-summary { margin: 12px 0; font-size: .9rem; }
 .journal-notes { white-space: pre-wrap; }
 .journal-summary div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0 8px; }
@@ -113,7 +123,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .skip-actions { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; }
 .skip-actions button { border-color: transparent; padding-inline: 8px; color: var(--secondary-text); font-size: .86rem; }
 .skip-form { margin-top: 14px; }
-.guide-card textarea, .day-editor textarea, .sheets-import textarea, .journal-editor textarea { resize: vertical; display: block; margin-top: 5px; width: 100%; padding: 8px 10px; border: 1px solid var(--control-border); border-radius: 8px; font: inherit; font-size: 1rem; color: var(--text); background: var(--control-bg); }
+.guide-card textarea, .day-editor textarea, .sheets-import textarea, .journal-editor textarea, .quick-note-panel textarea { resize: vertical; display: block; margin-top: 5px; width: 100%; padding: 8px 10px; border: 1px solid var(--control-border); border-radius: 8px; font: inherit; font-size: 1rem; color: var(--text); background: var(--control-bg); }
 .set-target dd, .summary-exercise li > div { white-space: pre-wrap; }
 .skip-notice { font-size: .88rem; color: var(--warning-text); }
 .skip-reason { display: block; white-space: pre-wrap; }

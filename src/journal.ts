@@ -6,6 +6,9 @@ const observations = z.object({
   notes: z.string().optional(), energy: rating, sleepQuality: rating, soreness: rating, mobility: rating,
 })
 export type Observations = z.infer<typeof observations>
+export function appendNote(previous: string | undefined, observation: string) {
+  return [previous, observation.trim()].filter(Boolean).join('\n')
+}
 export function hasObservations(fields: Observations) {
   return Boolean(fields.notes?.trim() || fields.energy || fields.sleepQuality || fields.soreness || fields.mobility)
 }
