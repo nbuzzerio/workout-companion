@@ -419,6 +419,8 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   const note = quickNotes.get(journalPerson, journalDate)
   const journal = selectedDay && <DailyJournal store={journalStore} date={journalDate} personId={journalPerson}
     compact={showSession} disabled={busy || loading} note={note}
+    week={draft ? undefined : { first: selectedWeek[0].date, last: selectedWeek[selectedWeek.length - 1].date,
+      onSelect: date => selectWorkout({ date }) }}
     onNote={text => quickNotes.update(journalPerson, journalDate, text)}
     onSaveNote={() => withSave(async () => {
       await journalStore.addNote(journalPerson, journalDate, note)

@@ -1,6 +1,12 @@
 import { z } from 'zod'
 
 export const localPersonId = 'local'
+export const journalRatings = [
+  { key: 'energy', label: 'Energy', levels: ['Very low', 'Low', 'Moderate', 'High', 'Very high'] },
+  { key: 'sleepQuality', label: 'Sleep quality', levels: ['Very poor', 'Poor', 'Fair', 'Good', 'Very good'] },
+  { key: 'soreness', label: 'Soreness', levels: ['None', 'Mild', 'Moderate', 'High', 'Severe'] },
+  { key: 'mobility', label: 'Mobility', levels: ['Very limited', 'Limited', 'Moderate', 'Good', 'Excellent'] },
+] as const
 const rating = z.number().int().min(1).max(5).optional()
 const observations = z.object({
   notes: z.string().optional(), energy: rating, sleepQuality: rating, soreness: rating, mobility: rating,
@@ -16,3 +22,12 @@ export const journalSchema = observations.extend({
   version: z.literal(1), revision: z.uuid(), personId: z.union([z.literal(localPersonId), z.uuid()]), date: z.iso.date(),
 }).strict().refine(hasObservations, 'Add a note or a rating to save an entry.')
 export type JournalEntry = z.infer<typeof journalSchema>
+
+export function weeklyAverages(entries: JournalEntry[]) {
+  return journalRatings.flatMap(({ key, label }) => {
+    const values = entries.map(entry => entry[key]).filter(value => value !== undefined)
+    if (!values.length) return []
+    const average = values.reduce((total, value) => total + value, 0) / values.length
+    return [{ key, label, average, count: values.length }]
+  })
+}

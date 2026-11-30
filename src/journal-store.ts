@@ -14,6 +14,25 @@ export class JournalStore {
     })
   }
 
+  week(personId: string, first: string, last: string) {
+    return transaction(this.open, ['journals'], 'readonly', async tx => {
+      const journals = tx.objectStore('journals')
+      const start = [personId, first]
+      const end = [personId, last]
+      // The compound key orders ISO dates inside a single person's journal.
+      const [rows, earlier, later] = await Promise.all([
+        request(journals.getAll(IDBKeyRange.bound(start, end))),
+        request(journals.openCursor(IDBKeyRange.bound([personId, ''], start, false, true), 'prev')),
+        request(journals.openKeyCursor(IDBKeyRange.bound(end, [personId, '\uffff'], true, false))),
+      ])
+      return {
+        entries: rows.reverse().map(row => journalSchema.parse(row)),
+        earlier: earlier ? journalSchema.parse(earlier.value) : undefined,
+        later: later ? (later.key as [string, string])[1] : undefined,
+      }
+    })
+  }
+
   async save(personId: string, date: string, fields: Observations, expected?: JournalEntry) {
     const entry = journalSchema.parse({ ...fields, personId, date, version: 1, revision: crypto.randomUUID() })
     return this.change(personId, date, expected, entry)

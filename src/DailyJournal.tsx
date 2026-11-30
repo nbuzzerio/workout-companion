@@ -1,14 +1,9 @@
-import { useEffect, useId, useRef, useState } from 'react'
-import { appendNote, hasObservations, localPersonId, type JournalEntry, type Observations } from './journal'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { appendNote, hasObservations, journalRatings, localPersonId, type JournalEntry, type Observations } from './journal'
 import type { JournalStore } from './journal-store'
+import { JournalHistory, type JournalWeek } from './JournalHistory'
+import { useJournalRead } from './use-journal-read'
 import { formatDay } from './weekly-planning'
-
-const ratings = [
-  { key: 'energy', label: 'Energy', levels: ['Very low', 'Low', 'Moderate', 'High', 'Very high'] },
-  { key: 'sleepQuality', label: 'Sleep quality', levels: ['Very poor', 'Poor', 'Fair', 'Good', 'Very good'] },
-  { key: 'soreness', label: 'Soreness', levels: ['None', 'Mild', 'Moderate', 'High', 'Severe'] },
-  { key: 'mobility', label: 'Mobility', levels: ['Very limited', 'Limited', 'Moderate', 'Good', 'Excellent'] },
-] as const
 
 export interface JournalContext {
   personId: string
@@ -18,14 +13,14 @@ export interface JournalContext {
   quickNote?: string
 }
 
-export function DailyJournal({ store, personId, date, disabled, compact, note, onNote, onSaveNote, onPerson, onOpen }: {
+export function DailyJournal({ store, personId, date, disabled, compact, week, note, onNote, onSaveNote, onPerson, onOpen }: {
   store: JournalStore; personId: string; date: string; disabled: boolean
-  compact: boolean; note: string; onNote: (text: string) => void; onSaveNote: () => Promise<void>
+  compact: boolean; week?: JournalWeek; note: string; onNote: (text: string) => void; onSaveNote: () => Promise<void>
   onPerson: (id: string) => void; onOpen: (context: JournalContext) => void
 }) {
-  const [day, setDay] = useState<Awaited<ReturnType<JournalStore['day']>> & { personId: string; date: string }>()
-  const [error, setError] = useState('')
-  const [retry, setRetry] = useState(0)
+  const read = useCallback(() => store.day(personId, date), [store, personId, date])
+  const { data: day, error, retry } = useJournalRead(read)
+  const heading = useRef<HTMLHeadingElement>(null)
   const [expanded, setExpanded] = useState(false)
   const [notice, setNotice] = useState<{ personId: string; date: string; message: string; failed?: boolean }>()
   const panelId = useId()
@@ -36,27 +31,8 @@ export function DailyJournal({ store, personId, date, disabled, compact, note, o
     if (expanded) input.current?.focus()
     else if (returnFocus.current) { toggle.current?.focus(); returnFocus.current = false }
   }, [expanded])
-  useEffect(() => {
-    let active = true
-    let latestRead = 0
-    const refresh = async () => {
-      const read = ++latestRead
-      try {
-        const result = await store.day(personId, date)
-        if (active && read === latestRead) { setDay({ ...result, personId, date }); setError('') }
-      } catch (failure) {
-        if (active && read === latestRead) { setDay(undefined); setError((failure as Error).message) }
-      }
-    }
-    void refresh()
-    window.addEventListener('workout-storage', refresh)
-    const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel('workout-storage')
-    if (channel) channel.onmessage = refresh
-    return () => { active = false; channel?.close(); window.removeEventListener('workout-storage', refresh) }
-  }, [store, personId, date, retry])
-
-  const ready = day?.personId === personId && day.date === date
-  const entry = ready ? day.entry : undefined
+  const ready = Boolean(day)
+  const entry = day?.entry
   const people = [{ id: localPersonId, name: 'Local profile' }, ...(day?.people ?? []).map(person => ({
     id: person.id, name: person.displayName + (person.archived ? ' (archived)' : ''),
   }))]
@@ -83,18 +59,18 @@ export function DailyJournal({ store, personId, date, disabled, compact, note, o
       {people.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
       {!people.some(person => person.id === personId) && <option value={personId}>{personName}</option>}
     </select></label>
-    {error ? <><p role="alert">{error}</p><button onClick={() => setRetry(value => value + 1)}>Retry journal</button></>
+    {error ? <><p role="alert">{error}</p><button onClick={retry}>Retry journal</button></>
       : !ready ? <p>Loading journal…</p>
       : entry ? <>
         {entry.notes && <p className="journal-notes">{entry.notes}</p>}
-        <dl className="journal-summary">{ratings.map(({ key, label, levels }) => {
+        <dl className="journal-summary">{journalRatings.map(({ key, label, levels }) => {
           const value = entry[key]
           return value && <div key={key}><dt>{label}</dt><dd>{value} · {levels[value - 1]}</dd></div>
         })}</dl>
       </> : <p>No entry for this day.</p>}
   </>
-  return <section className={compact ? 'guided-journal' : 'daily-journal plan-journal'} aria-label="Daily journal">
-    {!compact && <><h2>Daily journal</h2>{summary}</>}
+  return <><section className={compact ? 'guided-journal' : 'daily-journal plan-journal'} aria-label="Daily journal">
+    {!compact && <><h2 ref={heading} tabIndex={-1}>Daily journal</h2>{summary}</>}
     <div className="actions journal-actions">
       {trigger}
       {!compact && !expanded && ready && <button disabled={disabled} onClick={() => onOpen(context)}>{entry ? 'Edit entry' : 'Add entry'}</button>}
@@ -114,6 +90,9 @@ export function DailyJournal({ store, personId, date, disabled, compact, note, o
     </div>
     <span className="journal-notice" aria-live="polite">{!feedback?.failed && feedback?.message}</span>
   </section>
+    {week && <JournalHistory store={store} week={week} personId={personId} personName={personName} date={date}
+      disabled={disabled} onOpenDay={value => { week.onSelect(value); heading.current?.focus() }} />}
+  </>
 }
 
 export function JournalEditor({ context, busy, error, onChange, onSave, onDelete, onCancel }: {
@@ -147,7 +126,7 @@ export function JournalEditor({ context, busy, error, onChange, onSave, onDelete
         <p>Record a note or any ratings. Entries stay on this device.</p>
         <fieldset disabled={busy}>
           <label>Journal notes<textarea rows={3} value={notes} onChange={event => { setNotes(event.target.value); onChange() }} /></label>
-          <div className="journal-ratings">{ratings.map(({ key, label, levels }) => <label key={key}>{label}
+          <div className="journal-ratings">{journalRatings.map(({ key, label, levels }) => <label key={key}>{label}
             <select value={values[key] ?? ''} onChange={event => {
               const next = { ...values }
               if (event.target.value) next[key] = Number(event.target.value)

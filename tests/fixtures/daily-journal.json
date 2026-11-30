@@ -20,6 +20,18 @@
     {
       "version": 1, "revision": "c50ce08c-c050-41f0-98ac-224ad05761eb", "personId": "5018b9cf-6629-4bf1-9773-43551037b85e",
       "date": "2026-11-24", "notes": "Morning walk.", "mobility": 4
+    },
+    {
+      "version": 1, "revision": "5139da85-ea0a-4306-903e-2db564a4916a", "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8",
+      "date": "2026-11-26", "notes": "Walked the hill after lunch.", "energy": 3
+    },
+    {
+      "version": 1, "revision": "09493d75-4203-4304-836f-f45f3107dc71", "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8",
+      "date": "2026-11-27", "soreness": 2, "mobility": 4
+    },
+    {
+      "version": 1, "revision": "92a45344-6750-43e6-8b89-248999cf5292", "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8",
+      "date": "2026-11-15", "notes": "Evening walk by the lake."
     }
   ],
   "metadata": []

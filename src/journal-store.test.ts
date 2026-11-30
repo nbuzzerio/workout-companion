@@ -3,7 +3,7 @@ import { IDBFactory } from 'fake-indexeddb'
 import { expect, test } from 'vitest'
 import { restoreNewDatabase, validateRecoveryExport } from '../scripts/recover-workout.mjs'
 import { openDatabase, request, syncStores } from './database'
-import { localPersonId } from './journal'
+import { localPersonId, weeklyAverages } from './journal'
 import { JournalStore } from './journal-store'
 import { SessionStore } from './storage'
 import { SyncStore } from './sync-store'
@@ -129,5 +129,30 @@ test('supervised recovery round-trips journal owners, days and ratings and still
   const factory = new IDBFactory()
   await restoreNewDatabase(backup, factory)
   const restored = new JournalStore(() => request(factory.open('workout-companion')))
-  for (const person of [alex.id, localPersonId]) expect(await restored.day(person, tuesday)).toEqual(await store.day(person, tuesday))
+  for (const person of [alex.id, localPersonId]) {
+    expect(await restored.day(person, tuesday)).toEqual(await store.day(person, tuesday))
+    expect(await restored.week(person, monday, '2026-11-29')).toEqual(await store.week(person, monday, '2026-11-29'))
+  }
+})
+
+test('a week includes only this person’s dates and ratings, with jumps over empty weeks across years', async () => {
+  const { store } = device()
+  const first = '2026-12-28', last = '2027-01-03'
+  await store.save(sam.id, last, { sleepQuality: 5 })
+  await store.save(sam.id, '2026-12-27', { energy: 5 })
+  await store.save(alex.id, '2027-01-24', { notes: 'Next entry' })
+  await store.save(alex.id, '2026-12-12', { notes: 'Earlier entry' })
+  await store.save(alex.id, first, { notes: 'Monday', energy: 2 })
+  await store.save(alex.id, '2026-12-31', { notes: 'Notes only' })
+  await store.save(alex.id, last, { energy: 5, soreness: 1 })
+  const { entries, earlier, later } = await store.week(alex.id, first, last)
+  expect(entries.map(entry => entry.date)).toEqual([last, '2026-12-31', first])
+  expect(earlier).toMatchObject({ date: '2026-12-12', notes: 'Earlier entry' })
+  expect(later).toBe('2027-01-24')
+  expect(weeklyAverages(entries)).toEqual([
+    { key: 'energy', label: 'Energy', average: 3.5, count: 2 },
+    { key: 'soreness', label: 'Soreness', average: 1, count: 1 },
+  ])
+  expect(await store.week(localPersonId, first, last)).toEqual({ entries: [], earlier: undefined, later: undefined })
+  expect(weeklyAverages([])).toEqual([])
 })
