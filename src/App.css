@@ -192,7 +192,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .sync-state { color: var(--status-text); font-weight: 650; }
 .sync-state::before { content: ''; display: inline-block; width: .5em; height: .5em; margin-right: .5em; background: var(--status-idle); border-radius: 50%; vertical-align: .1em; }
 .sync-state[data-state="Synced"]::before { background: var(--success); }
-.sync-state[data-state="Changes pending"]::before, .sync-state[data-state="Attention needed"]::before { background: var(--status-warning); }
+.sync-state[data-state="Changes pending"]::before, .sync-state[data-warning="true"]::before { background: var(--status-warning); }
 .sync-header a { color: var(--accent); padding: 5px 0; }
 .sync-panel { grid-column: 1 / -1; border-bottom: 1px solid var(--panel-border); font-size: .85rem; }
 .sync-panel > summary { padding: 12px 0; color: var(--secondary-text); }

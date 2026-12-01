@@ -9,14 +9,10 @@ let service: Fixture
 test.beforeEach(async () => { service = await fixture('http://127.0.0.1:5174', Number(process.env.WORKOUT_SYNC_TEST_PORT ?? 4317)) })
 test.afterEach(async () => { await service?.close() })
 async function panel(page: Page) { const details = page.locator('.sync-panel'); if ((await details.getAttribute('open')) === null) await details.locator('summary').first().click() }
-async function login(page: Page) { await panel(page); await page.getByLabel('Password', { exact: true }).fill(password); await page.getByRole('button', { name: 'Sign in', exact: true }).click(); await expect(page.getByRole('button', { name: 'Logout and pause sync' })).toBeVisible() }
-async function connect(page: Page, name: string, create = false) {
+async function login(page: Page) { await panel(page); await page.getByLabel('Password', { exact: true }).fill(password); await page.getByRole('button', { name: 'Sign in', exact: true }).click(); await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible() }
+async function connect(page: Page) {
   await login(page)
-  if (create) { await page.getByLabel('New personal Space name').fill(name); await page.getByRole('button', { name: 'Create personal Space', exact: true }).click() }
-  else await page.getByLabel('Personal Space', { exact: true }).selectOption({ label: name })
-  const downloaded = page.waitForEvent('download'); await page.getByRole('button', { name: 'Download local backup', exact: true }).click(); expect((await downloaded).suggestedFilename()).toMatch(/^workout-backup-/)
-  await page.getByRole('checkbox').check(); await page.getByRole('button', { name: 'Connect and download for review' }).click()
-  await page.getByRole('button', { name: 'Reconcile downloaded records' }).click()
+  await expect(page.locator('.sync-state')).toHaveText('Synced')
 }
 function syncButton(page: Page) { return page.locator('header').getByRole('button', { name: 'Sync', exact: true }) }
 async function startDemo(page: Page) {
@@ -38,16 +34,14 @@ async function localState(page: Page) {
   })
 }
 
-test('two browsers: consent, online login, offline saves, refresh, conflict and mobile People UI', async ({ browser }, info) => {
+test('two browsers: automatic connection, online login, offline saves, refresh, conflict and mobile People UI', async ({ browser }, info) => {
   const ca = await browser.newContext(), cb = await browser.newContext(); const a = await ca.newPage(), b = await cb.newPage()
   const origin = 'http://127.0.0.1:5174'; let beforeConsent = 0
   a.on('request', r => { const url = new URL(r.url()); expect(url.origin).toBe(origin); if (url.pathname.endsWith('/exchange')) beforeConsent++ })
   await a.goto('/apps/workout/'); await startDemo(a); await confirmAction(a, 'Save session'); await expect(a.getByRole('status')).toHaveText('Saved on this device.')
   expect(beforeConsent).toBe(0)
-  const name = `Synthetic ${Date.now()}`; await connect(a, name, true); await expect.poll(() => pending(a)).toBe(0)
-  await b.goto('/apps/workout/'); await connect(b, name)
-  // The independently created demo plan is reviewed rather than silently overwritten.
-  await confirmAction(b, 'Keep server version'); await retry(b)
+  await connect(a); await expect.poll(() => pending(a)).toBe(0)
+  await b.goto('/apps/workout/'); await connect(b)
   await expect.poll(() => pending(b)).toBe(0)
   await b.getByRole('button', { name: /DEMO .*active/ }).click()
   await a.evaluate(async () => { await navigator.serviceWorker.ready })
@@ -63,7 +57,7 @@ test('two browsers: consent, online login, offline saves, refresh, conflict and 
   await expect(syncButton(a)).toBeDisabled()
   await ca.setOffline(false); await expect.poll(() => pending(a)).toBe(0)
   await cb.setOffline(false); await b.reload()
-  await expect(b.locator('.sync-state')).toHaveText('Attention needed')
+  await expect(b.locator('.sync-state')).toHaveText('Conflicting edits')
   await expect(b.getByText(/VERSION_CONFLICT/)).toBeHidden()
   await b.getByRole('link', { name: 'Review conflicts' }).click()
   await expect(b.locator('.sync-comparison')).toContainText('222 lb');
@@ -76,7 +70,7 @@ test('two browsers: consent, online login, offline saves, refresh, conflict and 
   await b.setViewportSize({ width: 390, height: 844 }); await b.screenshot({ path: info.outputPath('sync-mobile.png'), fullPage: true }); expect(await b.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   const stored = await b.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage } })); expect(stored).not.toContain(password)
   expect(await a.evaluate(async () => (await Promise.all((await caches.keys()).map(async key => (await (await caches.open(key)).keys()).map(r => new URL(r.url).pathname)))).flat().every(path => !path.startsWith('/api/')))).toBe(true)
-  await b.getByRole('button', { name: 'Logout and pause sync' }).click(); await expect(b.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible()
+  await b.getByRole('button', { name: 'Sign out' }).click(); await expect(b.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible()
   await ca.close(); await cb.close()
 })
 
@@ -86,7 +80,7 @@ test('one mobile header button uploads and downloads, then foreground and period
   await page.clock.install({ time: new Date('2026-10-01T12:00:00Z') })
   await page.clock.pauseAt(new Date('2026-10-01T12:01:00Z'))
   await page.goto('/apps/workout/')
-  await connect(page, 'Header ' + Date.now(), true)
+  await connect(page)
   await expect(page.locator('.sync-state')).toHaveText('Synced')
   await page.getByText('Advanced sync settings', { exact: true }).click()
   const { csrfToken } = await (await page.request.get('/api/v1/auth/session')).json()
@@ -145,7 +139,7 @@ test('one mobile header button uploads and downloads, then foreground and period
     await syncButton(page).click()
     await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).pending?.some(lock => lock.name === 'workout-sync-v1'))).toBe(true)
     await page.clock.fastForward(20_001)
-    await expect(page.locator('.sync-state')).toHaveText('Attention needed')
+    await expect(page.locator('.sync-state')).toContainText('Another tab is still syncing')
     expect((await localState(page)).syncOutbox).toEqual(before)
     await page.evaluate(() => window.dispatchEvent(new Event('release-test-lock')))
     await retry(page)
@@ -156,7 +150,7 @@ test('one mobile header button uploads and downloads, then foreground and period
 
 test('multiple tabs serialize exchanges and retain saves when coordinator closes', async ({ browser }) => {
   const context = await browser.newContext(); const a = await context.newPage()
-  await a.goto('/apps/workout/'); await connect(a, `Tabs ${Date.now()}`, true); await expect.poll(() => pending(a)).toBe(0)
+  await a.goto('/apps/workout/'); await connect(a); await expect.poll(() => pending(a)).toBe(0)
   const b = await context.newPage(); await b.goto('/apps/workout/'); await panel(b)
   let inFlight = 0, maximum = 0
   const tracked = new Set<object>()
@@ -172,7 +166,7 @@ test('idle tabs do not trigger sync traffic in each other, but a confirmed save 
   const context = await browser.newContext()
   try {
     const a = await context.newPage()
-    await a.goto('/apps/workout/'); await connect(a, `Idle ${Date.now()}`, true)
+    await a.goto('/apps/workout/'); await connect(a)
     await expect.poll(() => pending(a)).toBe(0)
     const b = await context.newPage(); await b.goto('/apps/workout/')
     // Let the startup/foreground catch-up complete; observation is shorter than
@@ -195,28 +189,32 @@ test('idle tabs do not trigger sync traffic in each other, but a confirmed save 
   } finally { await context.close() }
 })
 
-test('login and restored authentication without consent never exchange workouts', async ({ browser }) => {
-  const context = await browser.newContext()
-  try {
-    const page = await context.newPage()
-    const exchanges: string[] = []; context.on('request', r => { if (/\/(exchange|common\/changes)$/.test(new URL(r.url()).pathname)) exchanges.push(r.url()) })
-    await page.goto('/apps/workout/'); await startDemo(page); await confirmAction(page, 'Save session')
-    await expect.poll(() => pending(page)).toBe(2)
-    const before = (await localState(page)).syncOutbox
-    await panel(page)
-    await expect(page.getByLabel('Username')).toHaveCount(0)
-    await page.getByLabel('Password', { exact: true }).fill('synthetic-wrong')
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-    await expect(page.locator('.sync-error')).toHaveText('Incorrect household password.')
-    await expect(page.getByLabel('Password', { exact: true })).toHaveValue('')
-    expect((await localState(page)).syncOutbox).toEqual(before)
-    await login(page); await page.waitForTimeout(3500)
-    await page.reload(); await panel(page); await expect(page.getByRole('button', { name: 'Logout and pause sync' })).toBeVisible(); await page.waitForTimeout(3500)
-    expect(exchanges).toEqual([]); expect((await localState(page)).syncOutbox).toEqual(before)
-  } finally { await context.close() }
+test('only a genuinely ambiguous unbound device needs a space choice, which survives login and reload', async ({ page }) => {
+  const chosen = service.space('Personal A')
+  const other = service.space('Personal B')
+  await page.goto('/apps/workout/'); await startDemo(page); await confirmAction(page, 'Save session')
+  await expect.poll(() => pending(page)).toBe(2)
+  const before = await localState(page)
+  await page.getByLabel('Password', { exact: true }).fill('synthetic-wrong')
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(page.locator('.sync-error')).toHaveText('Incorrect household password.')
+  await login(page)
+  await expect(page.locator('.sync-state')).toHaveText('Choose a personal space')
+  expect((await localState(page)).syncOutbox).toEqual(before.syncOutbox)
+  expect(service.db.prepare('SELECT * FROM records').all()).toEqual([])
+  await page.getByLabel('Personal Space', { exact: true }).selectOption(chosen.id)
+  await page.getByRole('button', { name: 'Use this space' }).click()
+  await expect(page.locator('.sync-state')).toHaveText('Synced')
+  await page.reload()
+  await expect(page.locator('.sync-state')).toHaveText('Synced')
+  const after = await localState(page)
+  expect(after.syncSettings).toEqual([expect.objectContaining({ spaceId: chosen.id })])
+  expect(after.sessions).toEqual(before.sessions)
+  expect(after.syncBackups).toEqual([expect.objectContaining({ sessions: before.sessions, outbox: before.syncOutbox })])
+  expect(service.db.prepare('SELECT * FROM records WHERE space_id = ?').all(other.id)).toEqual([])
 })
 
-test('a sibling app and two Workout tabs share the cookie and observe logout without enabling sync', async ({ context, page }) => {
+test('a sibling app and two Workout tabs share the cookie and automatically sync and observe logout', async ({ context, page }) => {
   const sibling = await context.newPage()
   await sibling.route('**/apps/family-calendar/', route => route.fulfill({ contentType: 'text/html', body: '<title>Session contract fixture</title>' }))
   await sibling.goto('/apps/family-calendar/')
@@ -230,12 +228,13 @@ test('a sibling app and two Workout tabs share the cookie and observe logout wit
   await page.goto('/apps/workout/'); await panel(page)
   const tab = await context.newPage(); await tab.goto('/apps/workout/'); await panel(tab)
   for (const app of [page, tab]) {
-    await expect(app.getByRole('button', { name: 'Logout and pause sync' })).toBeVisible()
+    await expect(app.getByRole('button', { name: 'Sign out' })).toBeVisible()
     await expect(app.getByLabel('Password', { exact: true })).toHaveCount(0)
-    expect((await localState(app)).syncSettings).toEqual([expect.objectContaining({ enabled: false })])
+    await expect(app.locator('.sync-state')).toHaveText('Synced')
+    expect((await localState(app)).syncSettings).toEqual([expect.objectContaining({ enabled: true })])
   }
   const before = await localState(tab)
-  await page.getByRole('button', { name: 'Logout and pause sync' }).click()
+  await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(tab.getByLabel('Password', { exact: true })).toBeVisible()
   expect(await sibling.evaluate(async () => (await fetch('/api/v1/auth/session')).status)).toBe(401)
   const after = await localState(tab)
@@ -249,7 +248,7 @@ test('pause in another tab retains a server-accepted in-flight write, survives r
   let release!: () => void; const held = new Promise<void>(resolve => { release = resolve })
   try {
     const a = await context.newPage()
-    await a.goto('/apps/workout/'); await connect(a, `Pause ${Date.now()}`, true); await expect.poll(() => pending(a)).toBe(0)
+    await a.goto('/apps/workout/'); await connect(a); await expect.poll(() => pending(a)).toBe(0)
     const b = await context.newPage(); await b.goto('/apps/workout/'); await panel(b)
     await b.waitForTimeout(2000)
     let accepted = false
@@ -266,14 +265,13 @@ test('pause in another tab retains a server-accepted in-flight write, survives r
     await expect(a.locator('.sync-state')).toHaveText('Syncing')
     const before = (await localState(a)).syncOutbox; expect(before).toHaveLength(1)
     await b.getByRole('button', { name: 'Disconnect / pause' }).click()
-    await expect(a.getByRole('link', { name: 'Resume sync' })).toBeVisible()
+    await expect(a.getByRole('button', { name: 'Resume sync' })).toBeVisible()
     let laterRequests = 0; context.on('request', r => { if (/\/(exchange|common\/changes)$/.test(new URL(r.url()).pathname)) laterRequests++ })
     release(); await b.waitForTimeout(3000)
     await a.reload(); await b.reload(); await b.waitForTimeout(3000)
     expect(laterRequests).toBe(0); expect((await localState(a)).syncOutbox).toEqual(before)
-    await panel(b); await expect(b.getByRole('button', { name: 'Logout and pause sync' })).toBeVisible()
-    const download = b.waitForEvent('download'); await b.getByRole('button', { name: 'Download local backup', exact: true }).click(); await download
-    await b.getByRole('checkbox').check(); await b.getByRole('button', { name: 'Connect and download for review' }).click()
+    await panel(b); await expect(b.getByRole('button', { name: 'Sign out' })).toBeVisible()
+    await b.getByRole('button', { name: 'Resume sync' }).click()
     await expect.poll(() => pending(b)).toBe(0)
     expect((await localState(b)).syncMeta).toEqual(expect.arrayContaining([expect.objectContaining({ id: expect.stringMatching(/^session:/), version: '1' })]))
   } finally { release(); await context.close() }
@@ -285,7 +283,7 @@ test('a full browser-process restart preserves offline pending data through auth
   let context = await chromium.launchPersistentContext(profile, options)
   try {
     let page = context.pages()[0]
-    await page.goto('/apps/workout/'); await connect(page, `Restart ${Date.now()}`, true); await expect.poll(() => pending(page)).toBe(0)
+    await page.goto('/apps/workout/'); await connect(page); await expect.poll(() => pending(page)).toBe(0)
     await page.evaluate(async () => { await navigator.serviceWorker.ready }); await page.reload()
     const auth = await (await context.request.get('/api/v1/auth/session')).json()
     expect((await context.request.post('/api/v1/auth/logout', { data: {}, headers: { Origin: 'http://127.0.0.1:5174', 'X-CSRF-Token': auth.csrfToken } })).status()).toBe(204)
@@ -298,8 +296,7 @@ test('a full browser-process restart preserves offline pending data through auth
     expect((await localState(page)).syncOutbox).toEqual(before)
     await context.setOffline(false)
     await expect(page.locator('.sync-state')).toHaveText('Sign in required')
-    await page.getByRole('link', { name: 'Sign in again' }).click()
-    await expect(page.locator('.sync-error')).toContainText('Authentication expired')
+    await expect(page.getByLabel('Password', { exact: true })).toBeVisible()
     expect((await localState(page)).syncOutbox).toEqual(before)
     await page.getByLabel('Password', { exact: true }).fill(password); await page.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect.poll(() => pending(page)).toBe(0)
@@ -317,7 +314,7 @@ test('supervised export recovery preserves records and labels, refuses an existi
       await page.getByRole('button', { name: 'Confirm Skip Exercise' }).click()
     }
     await confirmAction(page, 'Finish Workout')
-    await connect(page, `Recovery ${Date.now()}`, true); await expect.poll(() => pending(page)).toBe(0)
+    await connect(page); await expect.poll(() => pending(page)).toBe(0)
     await page.getByLabel('Person name', { exact: true }).fill('Recovery label'); await page.getByRole('button', { name: 'Create Person (online)' }).click()
     await page.getByLabel('Saved record', { exact: true }).selectOption({ index: 2 }); await page.getByLabel('Add Person as subject').selectOption({ label: 'Recovery label' })
     const download = page.waitForEvent('download'); await page.getByRole('button', { name: 'Download local backup', exact: true }).click()
@@ -328,6 +325,7 @@ test('supervised export recovery preserves records and labels, refuses an existi
     service = await startRecoveryServer(data)
     const copy = await recovered.newPage()
     const api: string[] = []; recovered.on('request', r => { if (new URL(r.url()).pathname.startsWith('/api/')) api.push(r.url()) })
+    copy.on('dialog', dialog => dialog.accept())
     await copy.goto(service.url); await expect(copy.getByRole('link', { name: 'Inspect recovered workouts', includeHidden: true })).toBeHidden()
     await copy.getByRole('button', { name: 'Recover into new local database' }).click()
     await expect(copy.locator('#result')).toContainText('"syncEnabled": false')
@@ -345,4 +343,44 @@ test('supervised export recovery preserves records and labels, refuses an existi
     // Source history is never read/written by the recovery server itself.
     expect((await localState(page)).sessions).toEqual(original.sessions)
   } finally { await source.close(); await recovered.close(); await service?.close() }
+})
+
+test('importing tomorrow on a signed-in PC appears on opening the signed-in phone', async ({ browser }) => {
+  const pc = await browser.newContext()
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  const date = '2026-12-02'
+  try {
+    // Reuse real household cookies from outside the Workout app on both devices.
+    for (const ctx of [pc, phone]) {
+      const res = await ctx.request.post('/api/v1/auth/household-login', {
+        headers: { Origin: 'http://127.0.0.1:5174' }, data: { password },
+      })
+      expect(res.ok()).toBe(true)
+    }
+    const desktop = await pc.newPage()
+    await desktop.goto('/apps/workout/')
+    await expect(desktop.locator('.sync-state')).toHaveText('Synced')
+    await desktop.getByLabel('Workout date').fill(date)
+    await desktop.getByLabel('Workout weekday').selectOption('3')
+    await desktop.getByRole('button', { name: 'Import from Google Sheets' }).click()
+    await desktop.getByLabel('Paste Google Sheets cells').fill(['CURRENT WEEK', date, 'Wed', 'Side plank', '35 sec per side', '', '', '', '', ''].join('\t'))
+    await desktop.getByRole('button', { name: 'Preview import' }).click()
+    await desktop.getByRole('button', { name: 'Review and edit exercises' }).click()
+    await desktop.getByRole('button', { name: 'Confirm import' }).click()
+    await expect(desktop.getByText(/Workout plan imported/)).toBeVisible()
+    const mobile = await phone.newPage()
+    await mobile.goto('/apps/workout/')
+    await mobile.getByLabel('Workout date').fill(date)
+    await mobile.getByRole('navigation', { name: 'Workout calendar' }).getByRole('button', { name: /Imported workout/ }).click()
+    await expect(mobile.getByText('35 sec per side', { exact: true })).toBeVisible()
+    for (const page of [desktop, mobile]) {
+      await expect(page.locator('.sync-state')).toHaveText('Synced')
+      await expect(page.locator('.sync-panel')).not.toHaveAttribute('open', '')
+    }
+    const [a, b] = await Promise.all([localState(desktop), localState(mobile)])
+    expect(a.plans).toEqual(b.plans)
+    const [local, remote] = [a, b].map(state => state.syncSettings[0] as { deviceId: string; spaceId: string })
+    expect(local.deviceId).not.toBe(remote.deviceId)
+    expect(local.spaceId).toBe(remote.spaceId)
+  } finally { await pc.close(); await phone.close() }
 })

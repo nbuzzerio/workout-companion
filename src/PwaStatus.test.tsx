@@ -5,7 +5,7 @@ import { PwaStatus } from './PwaStatus'
 import { SessionStore } from './storage'
 import { demoPlan } from './workouts'
 
-const worker = vi.hoisted(() => ({ update: vi.fn(), waiting: true, offline: false }))
+const worker = vi.hoisted(() => ({ update: vi.fn(async () => {}), waiting: true, offline: false }))
 vi.mock('virtual:pwa-register/react', () => ({
   useRegisterSW: () => ({ needRefresh: [worker.waiting], offlineReady: [worker.offline], updateServiceWorker: worker.update }),
 }))

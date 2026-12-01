@@ -95,14 +95,11 @@ The server infrastructure is already provisioned; do not rerun bootstrap.
 
 ## Synchronization
 
-Workout restores the shared household session automatically. If sign-in is needed, enter the household password in **Advanced sync settings**. The backend must be released first. [Household authentication release report](docs/HOUSEHOLD_AUTH_V1.md)
+Open Workout at **https://www.nickbuzzerio.com/apps/workout/** on both devices. Sign in when prompted. A current build restores the household session, finds the personal workout space and saves a recoverable local copy before the first reconciliation. If several spaces could be the right one, the header asks once. The device keeps its binding through updates, restarts and sign-in.
 
-Use **Set up sync** in the header to choose a personal Space, check a
-backup and review the first download. Once connected, confirmed saves, opening
-the app, returning to it and reconnecting trigger automatic two-way sync.
-The header **Sync** button runs a pass immediately. **Review conflicts** leads
-to the saved copies that need a decision. Setup, account controls, People,
-downloads and diagnostics are in **Advanced sync settings**.
+Confirmed saves, opening the app, returning to it and reconnecting trigger two-way sync. **Sync** starts an immediate pass. **Review conflicts** opens both versions for a decision. Advanced settings contain preserved copies, People, pause and diagnostics.
+
+The app displays its running release and Git commit. It checks the active site's `release.json` before syncing. **Reload to update** applies the deployed build after unsaved edits are saved. Offline saves and their operation IDs stay in IndexedDB.
 
 See the [interaction pattern for personal apps](docs/SYNC_DEVELOPMENT.md#shared-interaction-pattern)
 and the [implemented exchange contract](docs/sync-contract.md).

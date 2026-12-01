@@ -9,7 +9,7 @@ export interface Settings {
   stageCursor?: string | null; stageComplete?: boolean; failures: number; nextRetry: number
   lastSuccess?: string; lastConfirmed?: string; catchUpPending?: boolean; signInRequired?: boolean
   error?: string; exportId?: string; consentAt?: string
-  controlVersion?: number
+  controlVersion?: number; paused?: boolean
   spaceCreation?: { id: string; name: string }; personCreation?: { id: string; name: string }
 }
 export interface Meta { id: string; version: string | null; people: Association[]; deleted?: boolean; server?: Snapshot }
@@ -88,14 +88,13 @@ export class SyncStore {
   async view() { return this.read(async tx => ({ settings: await getSettings(tx), pending: await all<Pending>(tx, 'syncOutbox'), conflicts: await all<Conflict>(tx, 'syncConflicts'), people: await all<Person>(tx, 'syncPeople'), spaces: await all<Space>(tx, 'syncSpaces'), plans: await all<Value>(tx, 'plans'), sessions: await all<Value>(tx, 'sessions'), metadata: await all<Meta>(tx, 'syncMeta'), staged: (await all<{ snapshot: Snapshot }>(tx, 'syncRemote')).map(x => x.snapshot) })) }
   async export(draft?: string | null) { return this.write(async tx => { const b = await backup(tx, 'User export', draft); const s = await getSettings(tx); s.exportId = b.id; await request(tx.objectStore('syncSettings').put(s)); return b }) }
   async backups() { return this.read(tx => all<Backup>(tx, 'syncBackups')) }
-  async begin(space: Space, principalId: string, exportId: string) {
+  async begin(space: Space, principalId: string, expectedControlVersion: number) {
     return this.write(async tx => {
       const s = await getSettings(tx)
-      if (s.spaceId && (s.spaceId !== space.id || s.principalId !== principalId)) throw new Error('This browser is bound to another Space or owner. Export and use a separate browser profile to avoid mixing data.')
+      if ((s.spaceId && s.spaceId !== space.id) || (s.principalId && s.principalId !== principalId)) throw new Error('This browser is bound to another Space or owner. Sign in with the original household.')
+      if ((s.controlVersion ?? 0) !== expectedControlVersion || s.enabled) return
       if (space.kind !== 'personal' || space.archived) throw new Error('Choose an active personal Space.')
-      const b = await request(tx.objectStore('syncBackups').get(exportId)) as Backup | undefined
-      if (!b || s.exportId !== exportId || !same(b.plans, await all(tx, 'plans')) || !same(b.sessions, await all(tx, 'sessions')) || !same(b.outbox, await all(tx, 'syncOutbox'))) throw new Error('Local data changed. Download a fresh export before connecting.')
-      Object.assign(s, { enabled: true, spaceId: space.id, principalId, consentAt: new Date().toISOString(), error: undefined, nextRetry: 0 })
+      Object.assign(s, { enabled: true, paused: false, spaceId: space.id, principalId, error: undefined, nextRetry: 0 })
       s.controlVersion = (s.controlVersion ?? 0) + 1; markSyncControl(tx, true)
       if (s.phase === 'local') Object.assign(s, { phase: 'initial', stageCursor: null, stageComplete: false })
       await request(tx.objectStore('syncSettings').put(s))
@@ -127,14 +126,20 @@ export class SyncStore {
         const p = await request(tx.objectStore('syncOutbox').get(r.operationId!)) as Pending | undefined
         if (!p || !same(p.operation, sent.find(op => op.operationId === r.operationId))) throw new Error('Operation changed; response not applied')
         const meta = await request(tx.objectStore('syncMeta').get(p.key)) as Meta | undefined
-        if (r.status === 'accepted') {
-          const newer = !meta?.version || BigInt(r.serverVersion) >= BigInt(meta.version)
+        // Two first devices may create the same record before either sees the
+        // other's upload. The server already holds this exact put and labels.
+        const version = r.status === 'accepted' ? r.serverVersion :
+          r.status === 'conflict' && p.operation?.type === 'put' && p.operation.baseServerVersion === null &&
+          r.current && !r.current.deleted && same(p.value, r.current.value) && same(p.people, r.current.people)
+            ? r.current.serverVersion : undefined
+        if (version) {
+          const newer = !meta?.version || BigInt(version) >= BigInt(meta.version)
           const later = (await all<Pending>(tx, 'syncOutbox')).some(x => x.key === p.key && x.id !== p.id)
-          if (newer) await request(tx.objectStore('syncMeta').put({ ...meta, id: p.key, version: r.serverVersion, people: later ? meta?.people ?? p.people : p.people, deleted: p.value === null } satisfies Meta))
+          if (newer) await request(tx.objectStore('syncMeta').put({ ...meta, id: p.key, version, people: later ? meta?.people ?? p.people : p.people, deleted: p.value === null } satisfies Meta))
           await request(tx.objectStore('syncOutbox').delete(p.id))
           const next = (await all<Pending>(tx, 'syncOutbox')).find(x => x.after === p.id)
-          if (next) { delete next.after; next.operation = operation(next, r.serverVersion); await request(tx.objectStore('syncOutbox').put(next)) }
-        } else await conflict(tx, p.kind, p.recordId, r.code, r.status === 'conflict' ? r.current as Snapshot | null : meta?.server ?? null)
+          if (next) { delete next.after; next.operation = operation(next, version); await request(tx.objectStore('syncOutbox').put(next)) }
+        } else if (r.status !== 'accepted') await conflict(tx, p.kind, p.recordId, r.code, r.status === 'conflict' ? r.current as Snapshot | null : meta?.server ?? null)
       }
       for (const raw of response.changes) {
         const change = raw as Snapshot; const key = keyOf(change.kind, change.recordId)
@@ -176,10 +181,12 @@ export class SyncStore {
       await request(tx.objectStore('syncSettings').put(s))
     })
   }
-  async reconcile() {
+  async reconcile(controlVersion?: number, draft?: string | null) {
     return this.write(async tx => {
-      const s = await getSettings(tx); if (!s.stageComplete || !['initial', 'recovery'].includes(s.phase)) throw new Error('Wait for the complete server snapshot.')
-      await backup(tx, `Before ${s.phase} reconciliation`)
+      const s = await getSettings(tx)
+      if (!s.enabled || (controlVersion !== undefined && (s.controlVersion ?? 0) !== controlVersion)) return
+      if (!s.stageComplete || !['initial', 'recovery'].includes(s.phase)) throw new Error('Wait for the complete server snapshot.')
+      await backup(tx, `Before ${s.phase} reconciliation`, draft)
       const remote = new Map((await all<{ id: string; snapshot: Snapshot }>(tx, 'syncRemote')).map(x => [x.id, x.snapshot]))
       const local = new Map<string, { kind: Kind; value: Value }>()
       for (const kind of ['plan', 'session'] as const) for (const value of await all<Value>(tx, storeFor(kind))) local.set(keyOf(kind, value.id), { kind, value })
@@ -191,9 +198,11 @@ export class SyncStore {
         const kind = (key.startsWith('plan:') ? 'plan' : 'session') as Kind; const recordId = key.slice(kind.length + 1)
         const old = metadata.find(m => m.id === key); const queue = pending.filter(p => p.key === key)
         const equal = server && !server.deleted && row && same(row.value, server.value) && same(old?.people ?? [], server.people)
-        // Only first connection may create unmatched local records automatically,
-        // and only after the explicit export + consent + review workflow.
-        if (s.phase === 'initial' && row && !server && !queue.length) await enqueue(tx, kind, row.value)
+        // Independently initialized demo records can be identical. Only retire
+        // unsent first-connection puts when every queued copy already exists remotely.
+        if (s.phase === 'initial' && equal && queue.every(p => same(p.value, server.value) && same(p.people, server.people))) {
+          for (const p of queue) await request(tx.objectStore('syncOutbox').delete(p.id))
+        } else if (s.phase === 'initial' && row && !server && !queue.length) await enqueue(tx, kind, row.value)
         else if ((row || queue.length || old?.version) && !(s.phase === 'initial' && !server) && (!equal || queue.length > 0)) await conflict(tx, kind, recordId, s.phase === 'recovery' ? 'RESTORE_RECONCILIATION' : 'INITIAL_COLLISION', server)
         else if (!row && !queue.length && server && !server.deleted) await install(tx, server)
         await request(tx.objectStore('syncMeta').put({ id: key, version: server?.serverVersion ?? null, people: row ? old?.people ?? [] : server?.people ?? [], deleted: server?.deleted ?? false, ...(server ? { server } : {}) } satisfies Meta))

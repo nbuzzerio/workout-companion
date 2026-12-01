@@ -20,11 +20,13 @@ Confirmed local saves and outbox insertions share one transaction. Every queued 
 
 The existing localStorage recovery draft is never queued. Only an explicit workout save/complete confirms a draft. Export may include the raw draft for independent recovery.
 
-## Consent and reconciliation
+## Space binding and reconciliation
 
-Build configuration defaults to `enabled:false`; it cannot opt a browser in. Login alone does not exchange workout records. A user must download/check a fresh local backup, explicitly choose an active personal Space, and confirm consent. Existing shared Spaces are excluded. Connecting first stages a complete remote snapshot without uploading. The user reviews local/remote counts and chooses reconciliation; divergent identities become durable conflicts. Unmatched local records are queued, and remote-only records are installed. Empty server results never clear local history.
+A signed-in device checks the release served at the configured app base path. A different release pauses exchange until the user applies the update. An unavailable manifest leaves the outbox queued for retry. Release checks use the deployed artifact and bypass caches. Failed CI runs and branch heads play no role.
 
-This V1 browser database binds to one owner and Space. Disconnect pauses; it does not unbind or delete. Reconnection uses the same binding and requires another export/confirmation. Use a separate browser profile for a different Space; automatic Space switching/moving data is intentionally unsupported.
+The database binds to one principal and personal space. A new device selects the only active personal space or the only one containing a Workout stream. With several plausible spaces the user chooses once. When the directory has no personal spaces, simultaneous devices create the same owner-specific default UUID. A missing, archived or reclassified bound space requires repair. Reauthentication and resuming a pause reuse the original binding.
+
+The first download stages a full snapshot. In one durable transaction, the client backs up its current local history, pending operations, metadata, journal, draft and staged server records before reconciling. Separate records merge, exact duplicate creates converge, and divergent records require a decision. The preserved copy is downloadable in advanced settings. A failed backup aborts reconciliation.
 
 ## Exchange, conflict and restore rules
 
@@ -38,7 +40,7 @@ Conflicts retain the entire queue and show the latest available server snapshot 
 
 Web Locks serialize whole sync passes across tabs. IndexedDB transactions serialize local saves; BroadcastChannel refreshes other tabs and triggers catch-up. Browsers without Web Locks fail closed for sync while local storage remains available.
 
-On opening Workout, returning to the foreground or reconnecting, check `GET /api/v1/auth/session` with the browser's same-origin HttpOnly cookie. A 401 enables the password form in Advanced sync settings. Submit `POST /api/v1/auth/household-login` with only `{password}`. A 200 from either endpoint supplies `{principalId, csrfToken, expiresAt}`. A network failure leaves workouts usable and offers a retry. Workout's supervised offline recovery preview skips session checks.
+On opening Workout, returning to the foreground or reconnecting, check `GET /api/v1/auth/session` with the browser's same-origin HttpOnly cookie. A 401 enables the password form in the header. Submit `POST /api/v1/auth/household-login` with only `{password}`. A 200 from either endpoint supplies `{principalId, csrfToken, expiresAt}`. A network failure leaves workouts usable and offers a retry. Workout's supervised offline recovery preview skips session checks.
 
 Logout sends `POST /api/v1/auth/logout` with JSON `{}` and the in-memory CSRF header. Participating tabs broadcast a change notification on `household-session` and verify the cookie with their own session GET. Only the server determines the result. Each other app owns its record database, Space binding and consent. Passwords are cleared from the form immediately and never stored. CSRF exists only in the API client's memory and is reacquired from `/auth/session` after reload. Requests reject redirects and use `cache:'no-store'`. No mutable API/auth response is service-worker cached.
 

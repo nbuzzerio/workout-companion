@@ -25,7 +25,7 @@ Terminal 2:
 pnpm dev --port 5174 --strictPort
 ```
 
-Open `http://127.0.0.1:5174/apps/workout/` in a dedicated test profile. In Advanced sync settings, enter the fixture password `synthetic-workout-passphrase-only` if the browser needs to sign in. These are fixture credentials, not production credentials. Every harness launch creates a new SQLite database/owner. Retain the same harness process while testing two devices/contexts. Stop it when done.
+Open `http://127.0.0.1:5174/apps/workout/` in a dedicated test profile. In the header, enter the fixture password `synthetic-workout-passphrase-only` if the browser needs to sign in. These are fixture credentials, not production credentials. Every harness launch creates a new SQLite database/owner. Retain the same harness process while testing two devices/contexts. Stop it when done.
 
 The harness sets `NODE_ENV=test`, `PUBLIC_ORIGIN=http://127.0.0.1:5174`, binds backend port 4317 to loopback, migrates the fresh SQLite database, and invokes the actual backend HTTP app. Vite proxies `/api/v1` to `http://127.0.0.1:4317` without changing Origin. Development cookies therefore work through the frontend origin and the backend's real CSRF/Origin checks remain enabled.
 
@@ -46,11 +46,12 @@ whether advanced settings are open or closed.
 | Changes pending | A confirmed edit is queued or catch-up still needs confirmation. The user can keep working or select **Sync**. |
 | Offline | Edits stay on this device. Keep the last confirmed time visible and retry when the network returns. |
 | Sign in required | Offer setup for a new browser or sign-in for an expired session. Keep the device binding and pending edits through expiry. |
-| Attention needed | Link directly to the relevant setup, conflict, recovery or error details. Leave both versions available until an explicit decision. |
+| Conflicting edits | Open **Review conflicts** to compare copies. Other records continue to sync. |
+| Update required to sync | Apply the deployed release with **Reload to update** after saving open edits. |
 
 A confirmed save commits its outbox entry in the same local transaction. On
 commit, opening the app, foreground visibility or reconnecting, wake the same
-runner with a short debounce (1.5 seconds in Workout). Visible tabs also check
+runner with a short debounce (250 milliseconds in Workout). Visible tabs also check
 about once a minute. Serialize network passes across tabs under a Web Lock.
 Consult the shared last confirmation before an idle poll. Cursor, directory and
 acknowledgement writes refresh the UI without scheduling another pass.
@@ -64,23 +65,15 @@ exchange with no outgoing writes, both streams caught up and no pending edits
 or unresolved conflicts. Draft edits and local-save messages have their own
 meaning and never advance that time.
 
-Keep backup, consent, Space selection and first reconciliation in setup. Every online browser checks its household session on opening, including a fresh or paused Workout installation. Reauthentication
-resumes the existing connection. An explicit pause or logout retains the
-existing fresh-backup and consent requirement for reconnecting. Keep exports,
-People associations, recovery, detailed comparisons and diagnostics behind the
-collapsed advanced settings control. Test the pattern with independent local
-devices, interrupted requests and a held clock before adopting it in another app.
+A fresh or expired session uses the password form in the header. The signed-in device discovers its space and reconciles automatically. Advanced settings provide downloadable backups, explicit pause, recovery and conflict review.
 
 ## Exercise the owner workflow
 
-1. Save a synthetic workout locally; confirm no workout exchange occurs before consent.
-2. Open **Set up sync** and sign in. Create or select a personal Space.
-3. Download the local JSON backup, inspect its plans/sessions, then check the consent box. The download contains a separately labelled raw recovery draft if one exists; that draft never enters the sync outbox.
-4. Connect, review the downloaded counts, then reconcile. Review any same-ID collisions, including independently created sample plans.
-5. Repeat in another independent browser context. Select the same existing personal Space.
-6. Save offline on both, reconnect, and explicitly resolve a same-record conflict. Confirm pending data survives refresh and failed authentication.
-7. Use People to create a synthetic label online and associate it with a saved plan/session. Existing multi-role associations remain intact.
-8. Logout/disconnect and verify all local data remains. A paused browser needs a fresh export/confirmation to resume.
+1. Sign in on a test PC. Import a dated workout from Sheets and confirm the import.
+2. Open the app in a separate signed-in phone profile. Select the workout date. The imported exercises and targets should appear automatically.
+3. Save offline on both devices, reconnect and explicitly resolve a same-record conflict. Check that unrelated records sync.
+4. Expire the test session. Sign back in and check the space ID and queued operations. An explicit pause can be resumed from the header.
+5. Open **Show preserved copies** to download the pre-reconciliation backup.
 
 ## Verification commands
 
@@ -92,9 +85,9 @@ pnpm test:sync:browser
 
 - `verify`: typecheck, lint, unit/component tests, infrastructure tests, production artifact/build validation and existing production PWA browser regressions.
 - `test:sync`: isolated actual Express/SQLite HTTP integration tests, with independent fake IndexedDB instances and cookie jars; includes a real backup/isolated restore.
-- `test:sync:browser`: starts the actual disposable backend and Vite production preview in a managed test lifecycle (run the build first); exercises independent Chromium contexts, offline edits, login/consent, conflicts, People, mobile width, service-worker offline reload/cache exclusion, and Web Locks across tabs. Each test uses fresh API rate limits and an isolated SQLite database. Both services close explicitly, avoiding Windows process-tree termination requirements.
+- `test:sync:browser`: starts the actual disposable backend and Vite production preview in a managed test lifecycle (run the build first); exercises independent Chromium contexts, offline edits, automatic binding, real historical upgrades, release freshness, conflicts, People, mobile width, service-worker offline reload/cache exclusion, and Web Locks across tabs. Each test uses fresh API rate limits and an isolated SQLite database. Both services close explicitly, avoiding Windows process-tree termination requirements.
 
-Tests reject external transport URLs. The browser fixture reserves ports 4317 and 5174; stop manual development processes first. The production PWA regression suite uses 4173.
+The upgrade suite builds archived app inputs from Git commits `72ed94a` and `6a2e4cc` and uses loopback port 18574. Both commit objects and the local tar utility are required. Tests reject external transport URLs. The browser preview uses port 5174 and selects a disposable API port. Set `WORKOUT_SYNC_TEST_PORT` to pin the fixture API to a particular free port. The production PWA regression suite uses 4173.
 
 The existing hosted CI runs the repository-only `verify` components and never needs a live backend or production credentials. The two real-backend suites require the reviewed sibling build as a CI workspace input. This change does not add cross-repository checkout credentials, secrets or deployment steps; the owner must provision that input before adding these suites to hosted CI. They can run in an offline CI workspace once both repos and dependencies are supplied.
 

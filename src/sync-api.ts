@@ -1,10 +1,28 @@
 import { z } from 'zod'
 import { commonSchema, exchangeSchema, personSchema, spaceSchema, type ExchangeRequest, type Space, type Person } from './sync'
 
+export function syncProblem(error: unknown): string {
+  if (error instanceof DOMException && error.name === 'QuotaExceededError') return 'Device storage is full. Free disk space and retry Sync. Your local workouts are preserved.'
+  if (error instanceof z.ZodError) return 'The service returned unsupported data. Check for an app update and retry Sync.'
+  if (error instanceof TypeError || (error instanceof DOMException && ['AbortError', 'TimeoutError'].includes(error.name))) return 'Could not reach the sync service. Check your connection and retry Sync.'
+  return error instanceof Error ? error.message : 'Sync failed. Retry Sync to reconnect.'
+}
 const sessionSchema = z.object({ principalId: z.uuid(), csrfToken: z.string().min(1), expiresAt: z.number().int() })
 export class ApiError extends Error {
   status: number; code: string; retryAfter: number
-  constructor(status: number, code: string, retryAfter = 0) { super(code === 'INVALID_CREDENTIALS' ? 'Incorrect household password.' : code === 'UNAUTHENTICATED' ? 'Authentication expired. Sign in again; pending changes are safe.' : `Sync service: ${code}`); this.status = status; this.code = code; this.retryAfter = retryAfter }
+  constructor(status: number, code: string, retryAfter = 0) {
+    const messages: Record<string, string> = {
+      INVALID_CREDENTIALS: 'Incorrect household password.',
+      UNAUTHENTICATED: 'Authentication expired. Sign in again to sync your saved changes.',
+      CSRF_REQUIRED: 'Session changed (CSRF_REQUIRED). Sync will retry with the current sign-in.',
+      RATE_LIMITED: 'The sync service is busy. Your saved changes will retry after its waiting period.',
+      ORIGIN_REJECTED: 'This address cannot sync. Open Workout at its production address.',
+    }
+    super(messages[code] ?? `The sync service returned ${code}. Retry Sync to reconnect.`)
+    this.status = status
+    this.code = code
+    this.retryAfter = retryAfter
+  }
 }
 export class SyncApi {
   session: z.infer<typeof sessionSchema> | null = null
@@ -77,6 +95,7 @@ export class SyncApi {
     this.passwordRequired = true
   }
   async exchange(request: ExchangeRequest) { return exchangeSchema.parse(await this.call('/apps/workout/exchange', request)) }
+  async space(id: string) { return spaceSchema.parse(await this.call(`/spaces/${encodeURIComponent(id)}`)) }
   async common(cursor: string | null) { return commonSchema.parse(await this.call('/common/changes', { protocolVersion: 1, cursor, limit: 50 })) }
   async directory(kind: 'people'): Promise<Person[]>
   async directory(kind: 'spaces'): Promise<Space[]>

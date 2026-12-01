@@ -354,3 +354,44 @@ test('a real waiting service worker respects unsaved edits and reloads only afte
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
   }
 })
+
+test('fresh apex visits reach www and an existing apex profile retains its isolated records', async ({ browser }) => {
+  const fresh = await browser.newContext({ serviceWorkers: 'block' })
+  const existing = await browser.newContext({ serviceWorkers: 'block' })
+  const apex = 'https://nickbuzzerio.com', canonical = 'https://www.nickbuzzerio.com'
+  const plan = { ...demoPlan, id: 'alias-only-record' }
+  try {
+    for (const ctx of [fresh, existing]) {
+      // Serve both origins from the local artifact, with no production traffic.
+      await ctx.route('**/*', async route => {
+        const url = new URL(route.request().url())
+        if (![apex, canonical].includes(url.origin)) { await route.abort(); return }
+        if (url.pathname === '/seed') { await route.fulfill({ contentType: 'text/html', body: '<title>Fixture</title>' }); return }
+        if (url.pathname.startsWith('/api/')) { await route.fulfill({ status: 401, json: { error: { code: 'UNAUTHENTICATED' } } }); return }
+        const local = await route.fetch({ url: 'http://127.0.0.1:4173' + url.pathname })
+        await route.fulfill({ response: local })
+      })
+    }
+    const page = await fresh.newPage()
+    await page.goto(apex + appConfig.basePath)
+    await expect(page).toHaveURL(canonical + appConfig.basePath)
+    const legacy = await existing.newPage()
+    await legacy.goto(apex + '/seed')
+    await legacy.evaluate(value => new Promise<void>((ok, fail) => {
+      const r = indexedDB.open('workout-companion', 1)
+      r.onupgradeneeded = () => {
+        r.result.createObjectStore('sessions', { keyPath: 'id' })
+        r.result.createObjectStore('plans', { keyPath: 'id' }).add(value)
+      }
+      r.onsuccess = () => { r.result.close(); ok() }; r.onerror = () => fail(r.error)
+    }), plan)
+    await legacy.goto(apex + appConfig.basePath)
+    await expect(legacy.locator('.sync-state')).toHaveText('Sync uses www.nickbuzzerio.com')
+    await expect(legacy).toHaveURL(apex + appConfig.basePath)
+    await legacy.getByText('Advanced sync settings', { exact: true }).click()
+    const download = legacy.waitForEvent('download')
+    await legacy.getByRole('button', { name: 'Download local backup' }).click()
+    const path = await (await download).path()
+    expect(JSON.parse(await readFile(path!, 'utf8')).plans).toContainEqual(plan)
+  } finally { await fresh.close(); await existing.close() }
+})

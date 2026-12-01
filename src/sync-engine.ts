@@ -1,7 +1,9 @@
-import { SyncApi, ApiError } from './sync-api'
+import { SyncApi, ApiError, syncProblem } from './sync-api'
 import { SyncStore } from './sync-store'
 import type { ExchangeRequest } from './sync'
 import type { StorageNotice } from './database'
+import { boundSpace, discoverSpace } from './sync-space'
+import { draftKey } from './guided-workout'
 
 const pollInterval = 60_000
 export type Coordinator = <T>(work: () => Promise<T>, wait?: boolean) => Promise<T | undefined>
@@ -27,20 +29,23 @@ export class SyncEngine {
   private activity?: (active: boolean) => void
   private onError?: (error: Error) => void
   readonly store: SyncStore; readonly api: SyncApi; private coordinate: Coordinator
-  constructor(store: SyncStore, api = new SyncApi(), coordinate: Coordinator = browserCoordinator) { this.store = store; this.api = api; this.coordinate = coordinate }
-  async run(force = false, poll = false): Promise<void> {
+  private checkRelease: () => Promise<boolean>
+  constructor(store: SyncStore, api = new SyncApi(), coordinate: Coordinator = browserCoordinator, checkRelease = async () => true) {
+    this.store = store; this.api = api; this.coordinate = coordinate; this.checkRelease = checkRelease
+  }
+  async run(force = false, poll = false, selectedSpace?: string): Promise<void> {
     if (this.stopped) return
     if (this.running) {
-      await this.running
-      if (force && !this.stopped) await this.run(true)
+      await this.running.catch(() => {})
+      if (force && !this.stopped) await this.run(true, false, selectedSpace)
       return
     }
     clearTimeout(this.timer)
-    this.running = this.exchange(force, poll)
+    this.running = this.exchange(force, poll, selectedSpace)
     try {
       await this.running
     } catch (error) {
-      this.onError?.(error instanceof Error ? error : new Error('Could not check synchronization.'))
+      this.onError?.(error instanceof Error ? error : new Error(syncProblem(error), { cause: error }))
       throw error
     } finally {
       this.running = undefined
@@ -49,23 +54,31 @@ export class SyncEngine {
       this.wakeRequested = false
     }
   }
-  private async exchange(force: boolean, poll: boolean) {
-    if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-    if (navigator.onLine === false || !(await this.store.settings()).enabled) return
+  private async exchange(force: boolean, poll: boolean, selectedSpace?: string) {
+    if (poll && typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    if (navigator.onLine === false) return
     if (force) this.activity?.(true)
     await this.coordinate(async () => {
       let s = await this.store.settings()
-      if (this.stopped || !s.enabled || !s.spaceId || navigator.onLine === false) return
-      if (!force && (s.nextRetry > Date.now() || (poll && s.signInRequired))) return
+      if (this.stopped || navigator.onLine === false || !await this.checkRelease()) return
+      if (!force && s.nextRetry > Date.now()) return
       // Staggered tab timers share the persisted confirmation time under the lock.
       if (poll && !s.error && s.catchUpPending === false && s.lastSuccess && Date.now() - Date.parse(s.lastSuccess) < pollInterval) return
-      if (s.phase !== 'ready' && s.stageComplete && !s.signInRequired) return
       if (!force) this.activity?.(true)
-      const controlVersion = s.controlVersion ?? 0
+      let controlVersion = s.controlVersion ?? 0
       const active = async () => { s = await this.store.settings(); return s.enabled && !this.stopped && (s.controlVersion ?? 0) === controlVersion }
       try {
-        if (!this.api.session) await this.api.restore()
-        if (this.api.session!.principalId !== s.principalId) throw new Error('Signed in as a different owner. Local records retained; reconnect with the original owner.')
+        const session = await this.api.restore()
+        if (this.stopped || (s.paused && !selectedSpace)) return
+        if (s.principalId && session.principalId !== s.principalId) throw new Error('Sign in with the household that owns this device’s connected space. Your changes are saved here.')
+        if (!s.enabled) {
+          const space = await discoverSpace(this.api, s, session.principalId, selectedSpace)
+          if (this.stopped) return
+          await this.store.begin(space, session.principalId, controlVersion)
+          s = await this.store.settings()
+          if (!s.enabled || s.spaceId !== space.id || s.principalId !== session.principalId) return
+          controlVersion = s.controlVersion ?? 0
+        } else if (s.spaceId) await boundSpace(this.api, s.spaceId)
         // Both streams are bounded per pass; continuation is durable across exits.
         let commonPending = true
         for (let i = 0; i < 8; i++) {
@@ -75,7 +88,11 @@ export class SyncEngine {
         }
         for (let i = 0; i < 12; i++) {
           if (!await active() || !s.spaceId) return
-          if (s.phase !== 'ready' && s.stageComplete) {
+          if (s.phase === 'initial' && s.stageComplete) {
+            await this.store.reconcile(controlVersion, globalThis.localStorage?.getItem(draftKey))
+            continue
+          }
+          if (s.phase === 'recovery' && s.stageComplete) {
             if (s.signInRequired) await this.store.patch({ signInRequired: false, error: undefined }, controlVersion)
             return
           }
@@ -91,21 +108,29 @@ export class SyncEngine {
             else await this.store.apply(response, changes, s.spaceId, controlVersion, commonPending)
             // A second catch-up with no writes closes a page ceiling that may
             // predate acknowledged writes. Never infer download progress from ACKs.
-            if (!response.hasMore && (staging || changes.length === 0)) return
+            if (!response.hasMore && (s.phase === 'recovery' || (!staging && changes.length === 0))) {
+              if (commonPending) this.wakeRequested = true
+              return
+            }
           } catch (e) {
             if (!await active()) return
             if (e instanceof ApiError && e.code === 'CURSOR_RESET_REQUIRED') { await this.store.startRecovery(controlVersion); continue }
             throw e
           }
         }
+        this.wakeRequested = true
       } catch (error) {
+        if (!s.enabled) {
+          if (error instanceof ApiError && error.status === 401) return
+          throw error
+        }
         if (!await active()) return
         const failures = Math.min(s.failures + 1, 10)
         const delay = Math.max(Math.min(300_000, 2000 * 2 ** failures), error instanceof ApiError ? error.retryAfter : 0)
         // A different tab can rotate the cookie. A CSRF rejection clears the
         // in-memory token in SyncApi so the next pass can restore that session.
         const signInRequired = error instanceof ApiError && error.status === 401
-        await this.store.patch({ failures, signInRequired, nextRetry: Date.now() + delay, error: error instanceof Error ? error.message : 'Service unavailable. Changes remain saved on this device.' }, controlVersion)
+        await this.store.patch({ failures, signInRequired, nextRetry: Date.now() + delay, error: syncProblem(error) }, controlVersion)
       }
     }, force)
   }
@@ -117,7 +142,7 @@ export class SyncEngine {
       if (this.stopped) return
       if (this.running) { this.wakeRequested = true; return }
       clearTimeout(this.timer)
-      this.timer = setTimeout(() => { void this.run(false, poll).catch(() => { /* reported by run */ }) }, poll ? pollInterval : 1500)
+      this.timer = setTimeout(() => { void this.run(false, poll).catch(() => { /* reported by run */ }) }, poll ? pollInterval : 250)
     }
     this.schedule = schedule
     const notice = (value: StorageNotice | undefined) => {
@@ -126,18 +151,27 @@ export class SyncEngine {
       // Cursor/ACK/directory/retry writes refresh views only, never wake sync.
     }
     const changed = (event: Event) => notice((event as CustomEvent<StorageNotice>).detail)
-    const foreground = () => { if (document.visibilityState === 'visible') schedule() }
-    const wake = () => schedule()
+    // Opening the phone can race an upload that the PC has just queued. Take
+    // one more look after the first foreground pass, then return to idle polling.
+    let followUp: ReturnType<typeof setTimeout>
+    const onReturn = () => {
+      clearTimeout(followUp)
+      followUp = setTimeout(() => {
+        if (this.api.session && document.visibilityState === 'visible') void this.run().catch(() => {})
+      }, 2500)
+    }
+    const foreground = () => { if (document.visibilityState === 'visible') { schedule(); onReturn() } }
+    const wake = () => { void this.run(true).catch(() => {}); onReturn() }
     window.addEventListener('online', wake); window.addEventListener('focus', foreground)
     window.addEventListener('workout-storage', changed); document.addEventListener('visibilitychange', foreground)
     const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel('workout-storage'); if (channel) channel.onmessage = event => notice(event.data)
-    schedule()
+    wake()
     return () => {
       this.stopped = true; this.schedule = undefined; this.activity = undefined; this.onError = undefined; this.wakeRequested = false
-      clearTimeout(this.timer); this.api.cancel(); channel?.close()
+      clearTimeout(followUp); clearTimeout(this.timer); this.api.cancel(); channel?.close()
       window.removeEventListener('online', wake); window.removeEventListener('focus', foreground)
       window.removeEventListener('workout-storage', changed); document.removeEventListener('visibilitychange', foreground)
     }
   }
-  async pause() { await this.store.patch({ enabled: false }); this.api.abortSync() }
+  async pause() { await this.store.patch({ enabled: false, paused: true }); this.api.abortSync() }
 }

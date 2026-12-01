@@ -33,7 +33,14 @@ export const appConfig = appConfigSchema.parse({
   displayName: 'Workout Companion',
   basePath: '/apps/workout/',
   databaseName: 'workout-companion',
-  // Build-time configuration cannot opt users in. Consent lives in IndexedDB.
+  // Runtime synchronization uses the household session and the device binding.
   // Requests always use same-origin /api/v1; this optional URL is legacy metadata.
   sync: { enabled: false },
 });
+
+export function canonicalWorkoutUrl(address: string): string | undefined {
+  const url = new URL(address)
+  if (url.origin !== 'https://nickbuzzerio.com') return
+  url.hostname = 'www.nickbuzzerio.com'
+  return url.href
+}

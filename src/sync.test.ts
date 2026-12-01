@@ -11,7 +11,7 @@ import { IDBFactory } from 'fake-indexeddb'
 import { restoreNewDatabase, validateRecoveryExport } from '../scripts/recover-workout.mjs'
 const principal = crypto.randomUUID(), space = { id: crypto.randomUUID(), name: 'Test', kind: 'personal' as const, archived: false, serverVersion: '1' }
 function device() { const name = crypto.randomUUID(); const open = () => openDatabase(name); return { name, open, local: new SessionStore(open), sync: new SyncStore(open) } }
-async function ready(d: ReturnType<typeof device>) { const b = await d.sync.export(); await d.sync.begin(space, principal, b.id); await d.sync.stage(page([])); await d.sync.reconcile() }
+async function ready(d: ReturnType<typeof device>) { await d.sync.begin(space, principal, 0); await d.sync.stage(page([])); await d.sync.reconcile() }
 function snapshot(value = demoPlan, serverVersion = '1'): Snapshot { return { kind: 'plan', recordId: value.id, schemaVersion: 1, value, people: [], deleted: false, serverVersion, createdAt: '', updatedAt: '', updatedBy: principal, deviceId: crypto.randomUUID() } }
 function page(changes: Snapshot[], ops: Operation[] = [], version = '1', cursor = 'cursor') { return exchangeSchema.parse({ protocolVersion: 1, changes, cursor, hasMore: false, results: ops.map(op => ({ operationId: op.operationId, status: 'accepted', serverVersion: version })), acceptedOperationIds: ops.map(op => op.operationId), rejected: [], conflicts: [] }) }
 
@@ -83,10 +83,33 @@ test('only a fully caught-up exchange confirms the sync time, including after an
   expect(await d.sync.settings()).toMatchObject({ lastConfirmed: expect.any(String), catchUpPending: false })
 })
 
-test('initial empty server retains existing data and requires export matching latest saves', async () => {
-  const d = device(); const exported = await d.sync.export(); const saved = await d.local.complete(createSession(demoPlan, '2026-11-09'))
-  await expect(d.sync.begin(space, principal, exported.id)).rejects.toThrow('fresh export')
-  await ready(d); expect(await d.local.reopen(saved.id)).toEqual(saved); expect(await d.sync.batch()).toHaveLength(1)
+test('automatic initial backup captures the latest saves before reconciliation', async () => {
+  const d = device(); const saved = await d.local.complete(createSession(demoPlan, '2026-11-09'))
+  await ready(d); expect((await d.sync.backups())[0].sessions).toEqual([saved]); expect(await d.local.reopen(saved.id)).toEqual(saved); expect(await d.sync.batch()).toHaveLength(1)
+})
+
+test('backup failure aborts the entire initial merge and a retry preserves both sides of a collision', async () => {
+  const d = device()
+  await d.local.ensurePlan(demoPlan)
+  await d.sync.begin(space, principal, 0)
+  const remote = snapshot({ ...demoPlan, name: 'Divergent server copy' })
+  await d.sync.stage(page([remote]))
+  const before = await d.sync.view()
+  const original = IDBObjectStore.prototype.add
+  const full = vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(function (this: IDBObjectStore, ...args) {
+    if (this.name === 'syncBackups') throw new Error('Storage quota exceeded')
+    return original.apply(this, args)
+  })
+  try { await expect(d.sync.reconcile()).rejects.toThrow('quota') }
+  finally { full.mockRestore() }
+  expect(await d.sync.view()).toEqual(before)
+  await d.sync.reconcile(undefined, 'recoverable draft')
+  const after = await d.sync.view()
+  expect(after.pending).toEqual(before.pending)
+  expect(after.conflicts).toMatchObject([{ code: 'INITIAL_COLLISION', local: demoPlan, current: remote }])
+  const [backup] = await d.sync.backups()
+  expect(backup).toMatchObject({ plans: [demoPlan], staged: [remote], outbox: before.pending, draft: 'recoverable draft' })
+  expect(validateRecoveryExport(backup).plans).toBe(1)
 })
 
 test('conflicts survive reload; stale UI decisions cannot discard newer local edits', async () => {
@@ -196,10 +219,9 @@ test('network timeout aborts a request and clears timers without persisting auth
   } finally { vi.useRealTimers() }
 })
 
-test('disabled sync makes no auth requests; rate limits honor persisted retry delay without losing pending saves', async () => {
+test('rate limits honor persisted retry delay without losing pending saves', async () => {
   const d = device(); const api = new SyncApi(); const restore = vi.spyOn(api, 'restore').mockRejectedValue(new ApiError(429, 'RATE_LIMITED', 600_000))
   const engine = new SyncEngine(d.sync, api, async work => work())
-  await engine.run(true); expect(restore).not.toHaveBeenCalled()
   await d.local.ensurePlan(demoPlan); await ready(d); const ops = await d.sync.batch(); await engine.run(true)
   const s = await d.sync.settings(); expect(s.nextRetry).toBeGreaterThan(Date.now() + 590_000)
   await engine.run(); expect(restore).toHaveBeenCalledTimes(1); expect(await d.sync.batch()).toEqual(ops)
@@ -240,7 +262,7 @@ test('export contains directory labels, staged state and raw draft; supervised r
   const saved = await d.local.complete({ ...createSession(demoPlan, '2026-11-09'), future: { nested: ['kept'] } } as ReturnType<typeof createSession>)
   const people = [{ id: principal, displayName: 'Original label', archived: false, serverVersion: '3', future: { preserved: true } }]
   await d.sync.cacheDirectory(people, [space]); await d.sync.tag('session', saved.id, [{ personId: principal, role: 'subject' }])
-  const first = await d.sync.export(); await d.sync.begin(space, principal, first.id); await d.sync.stage(page([snapshot()]))
+  await d.sync.begin(space, principal, 0); await d.sync.stage(page([snapshot()]))
   const raw = JSON.parse(JSON.stringify(await d.sync.export('unconfirmed draft')))
   expect(raw.people).toEqual(people); expect(raw.spaces).toEqual([space]); expect(raw.staged).toHaveLength(1); expect(raw.draft).toBe('unconfirmed draft')
   expect(validateRecoveryExport(raw)).toMatchObject({ plans: 1, sessions: 1, missingPeople: [] })

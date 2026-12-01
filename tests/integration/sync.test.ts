@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test } from 'vitest'
 import { fixture, password, type Fixture } from '../support/local-service.mjs'
 import { SessionStore, openDatabase } from '../../src/storage'
 import { SyncStore } from '../../src/sync-store'
@@ -19,9 +19,8 @@ async function device() {
   return { store, local, api, engine, open }
 }
 async function connect(d: Awaited<ReturnType<typeof device>>) {
-  const b = await d.store.export(); await d.store.begin(space, f.owner, b.id); await d.engine.run(true)
-  expect((await d.store.settings()).stageComplete).toBe(true)
-  await d.store.reconcile(); await d.engine.run(true)
+  await d.engine.run(true)
+  expect(await d.store.settings()).toMatchObject({ phase: 'ready', spaceId: space.id, principalId: f.owner })
   expect((await d.store.settings()).error).toBeUndefined()
 }
 function put(value = demoPlan, baseServerVersion: string | null = null): Operation { return { operationId: crypto.randomUUID(), kind: 'plan', recordId: value.id, type: 'put', schemaVersion: 1, baseServerVersion, value, people: [], resurrect: false } }
@@ -36,21 +35,16 @@ test('real HTTP auth rejects invalid credentials, protects exchange, restores CS
   await api.restore(); await api.logout(); await expect(api.restore()).rejects.toThrow('Authentication expired')
 })
 
-test('a stale tab token restores the valid cookie on automatic retry', async () => {
+test('restoring the live cookie replaces a stale tab token before sending queued operations', async () => {
   const d = await device()
   await connect(d)
   await d.local.ensurePlan(demoPlan)
-  const original = await d.store.batch()
+  const [op] = await d.store.batch()
   d.api.session!.csrfToken = 'stale-token'
   await d.engine.run()
-  const state = await d.store.settings()
-  expect(state.error).toContain('CSRF_REQUIRED')
-  expect(state.signInRequired).toBe(false)
-  expect(await d.store.batch()).toEqual(original)
-  const clock = vi.spyOn(Date, 'now').mockReturnValue(state.nextRetry + 1)
-  try { await d.engine.run(false, true) } finally { clock.mockRestore() }
   expect((await d.store.summary()).pending).toBe(0)
   expect((await d.store.settings()).error).toBeUndefined()
+  expect(f.db.prepare('SELECT operation_id FROM sync_operations').all()).toEqual([{ operation_id: op.operationId }])
 })
 
 test('two independent databases sync confirmed history, offline edits, People associations and conflicts', async () => {
@@ -213,15 +207,15 @@ test('initial staging and common-directory pagination resume across restart befo
   const d = await device()
   for (let i = 0; i < 30; i++) f.exchange(space.id, [put({ ...demoPlan, id: `paged-${i}` })])
   for (let i = 0; i < 55; i++) f.person(`Person ${i}`)
-  const exported = await d.store.export(); await d.store.begin(space, f.owner, exported.id)
+  await d.store.begin(space, f.owner, 0)
   const s = await d.store.settings()
   const first = await d.api.exchange({ protocolVersion: 1, appId: 'workout', deviceId: s.deviceId, spaceId: space.id, cursor: null, limit: 1, changes: [] })
   expect(first.hasMore).toBe(true); await d.store.stage(first)
   expect((await d.store.view()).plans).toEqual([]); expect((await d.store.settings()).stageCursor).toBe(first.cursor)
   const restarted = new SyncEngine(new SyncStore(d.open), d.api, async work => work()); await restarted.run(true)
-  expect((await d.store.settings()).stageComplete).toBe(true); expect((await d.store.view()).plans).toEqual([])
+  expect((await d.store.settings()).phase).toBe('ready')
   expect((await d.store.view()).people).toHaveLength(55)
-  await d.store.reconcile(); expect((await d.store.view()).plans).toHaveLength(30)
+  expect((await d.store.view()).plans).toHaveLength(30)
 })
 
 test('pause retains a server-accepted delayed response even if the other tab misses the abort notification', async () => {
@@ -245,9 +239,62 @@ test('pause retains a server-accepted delayed response even if the other tab mis
     await new SyncEngine(new SyncStore(d.open)).pause()
     const paused = await d.store.view(); release(); await running
     expect(await d.store.view()).toEqual(paused); expect(await d.store.batch()).toEqual(original)
-    await d.store.begin(space, f.owner, (await d.store.export()).id); await engine.run(true)
+    await engine.run(true, false, space.id)
     expect((await d.store.view()).pending).toEqual([])
     expect((await d.store.view()).metadata[0].version).toBe('1')
     expect(f.db.prepare('SELECT * FROM sync_operations').all()).toHaveLength(1)
   } finally { release(); await running }
+})
+
+test('multiple personal spaces use the only established Workout stream and never redirect an existing binding', async () => {
+  const other = f.space('Other app')
+  const a = await device()
+  await a.local.ensurePlan(demoPlan)
+  await expect(a.engine.run(true)).rejects.toThrow('Choose which personal space')
+  expect(await a.store.batch()).toHaveLength(1)
+  f.exchange(space.id, [put({ ...demoPlan, id: 'existing-workout' })])
+  await connect(a)
+  expect((await a.local.plans()).map(plan => plan.id)).toEqual(expect.arrayContaining(['existing-workout', demoPlan.id]))
+  f.exchange(other.id, [put({ ...demoPlan, id: 'other-workout' })])
+  await a.local.complete(createSession(demoPlan, '2026-12-02'))
+  const pending = await a.store.batch()
+  f.db.prepare('UPDATE spaces SET archived = 1 WHERE id = ?').run(space.id)
+  await a.engine.run(true)
+  expect(await a.store.settings()).toMatchObject({ spaceId: space.id, error: expect.stringContaining('inactive') })
+  expect(await a.store.batch()).toEqual(pending)
+  expect(f.db.prepare('SELECT id FROM records WHERE space_id = ?').all(other.id)).toEqual([{ id: 'other-workout' }])
+})
+
+test('concurrent first devices converge on the same personal space in an empty directory', async () => {
+  // The fixture creates an empty personal space for the other tests.
+  f.db.prepare('DELETE FROM spaces WHERE id = ?').run(space.id)
+  const a = await device(), b = await device()
+  await Promise.all([a.local.ensurePlan(demoPlan), b.local.ensurePlan(demoPlan)])
+  await Promise.all([a.engine.run(true), b.engine.run(true)])
+  const directory = await a.api.directory('spaces')
+  expect(directory).toHaveLength(1)
+  for (const d of [a, b]) {
+    expect(await d.store.settings()).toMatchObject({ spaceId: directory[0].id, phase: 'ready' })
+    expect(await d.store.summary()).toMatchObject({ pending: 0, conflicts: 0 })
+  }
+})
+
+test('a legacy disabled binding resumes only for its original household and space', async () => {
+  const d = await device()
+  await connect(d)
+  await d.store.patch({ enabled: false })
+  await d.local.ensurePlan(demoPlan)
+  const ops = await d.store.batch()
+  const other = await fixture()
+  try {
+    const api = new SyncApi(other.clientFetch())
+    await api.login(password)
+    await expect(new SyncEngine(d.store, api, async work => work()).run(true)).rejects.toThrow('household')
+    expect(await d.store.batch()).toEqual(ops)
+    expect(other.db.prepare('SELECT * FROM records').all()).toEqual([])
+    f.space('Newer personal space')
+    await d.engine.run(true)
+    expect(await d.store.settings()).toMatchObject({ spaceId: space.id, enabled: true, phase: 'ready' })
+    expect(await d.store.batch()).toEqual([])
+  } finally { await other.close() }
 })
