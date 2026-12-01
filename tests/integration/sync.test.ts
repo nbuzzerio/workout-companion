@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { fixture, password, type Fixture } from '../support/local-service.mjs'
 import { SessionStore, openDatabase } from '../../src/storage'
 import { SyncStore } from '../../src/sync-store'
+import { JournalStore } from '../../src/journal-store'
 import { SyncEngine } from '../../src/sync-engine'
 import { SyncApi } from '../../src/sync-api'
 import { exchangeSchema, type Operation, type Space } from '../../src/sync'
@@ -87,6 +88,27 @@ test('guided targets, richer actuals, and skips round-trip through the version 1
   expect(await b.local.list()).toEqual([saved])
   expect((await a.store.summary()).pending).toBe(0)
   expect(saved.exercises.map(exercise => exercise.sets)).toEqual([[], [{ kind: 'machine', position: 'P12', reps: 10 }]])
+})
+
+test('journal weeks stay with their device and person while the service exchanges saved workouts', async () => {
+  const a = await device(), b = await device()
+  const person = f.person('Journal fixture')
+  const date = '2026-11-23'
+  const journal = new JournalStore(a.open)
+  await journal.save(person.id, date, { notes: 'Even pace.', energy: 4 })
+  await a.local.ensurePlan(demoPlan)
+  const saved = await a.local.complete(createSession(demoPlan, date))
+  await connect(a)
+  await connect(b)
+  expect(await b.local.list()).toEqual([saved])
+  expect((await journal.day(person.id, date)).people).toContainEqual(person)
+  const week = await journal.week(person.id, date, '2026-11-29')
+  const backup = await a.store.export()
+  expect(week.entries).toHaveLength(1)
+  expect(backup.journals).toEqual(week.entries)
+  expect(backup.sessions).toEqual([saved])
+  expect(await a.store.batch()).toEqual([])
+  expect((await new JournalStore(b.open).week(person.id, date, '2026-11-29')).entries).toEqual([])
 })
 
 test('one-time plans and fresh guided sessions round-trip through the version 1 service', async () => {

@@ -245,7 +245,7 @@ test('export contains directory labels, staged state and raw draft; supervised r
   expect(raw.people).toEqual(people); expect(raw.spaces).toEqual([space]); expect(raw.staged).toHaveLength(1); expect(raw.draft).toBe('unconfirmed draft')
   expect(validateRecoveryExport(raw)).toMatchObject({ plans: 1, sessions: 1, missingPeople: [] })
   const factory = new IDBFactory(); await restoreNewDatabase(raw, factory)
-  const db = await request(factory.open('workout-companion', 2))
+  const db = await request(factory.open('workout-companion'))
   const tx = db.transaction(['sessions', 'syncSettings', 'syncOutbox', 'syncBackups', 'syncMeta'])
   const [rows, settings, pending, backups, metadata] = await Promise.all(['sessions', 'syncSettings', 'syncOutbox', 'syncBackups', 'syncMeta'].map(name => request(tx.objectStore(name).getAll())))
   expect(rows).toEqual([saved]); expect(pending).toEqual([])

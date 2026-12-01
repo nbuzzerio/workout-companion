@@ -4,6 +4,10 @@ import { assertDate, createPlan, demoPlan, formatSet, isStandardPerformance, pla
 import { draftKey, getGuide, guideSteps, readActual, recordSet, recoverLegacyDraft, setActual, startGuidedWorkout, type ResultCorrection, type WorkoutDraft } from './guided-workout'
 import { GuidedWorkout } from './GuidedWorkout'
 import { DayWorkoutEditor } from './DayWorkoutEditor'
+import { DailyJournal, JournalEditor, type JournalContext } from './DailyJournal'
+import { localPersonId } from './journal'
+import { JournalStore } from './journal-store'
+import { useQuickNoteDrafts } from './quick-note-drafts'
 import { ExerciseProgression } from './ExerciseProgression'
 import { earlierWorkouts } from './exercise-progression'
 import { GoogleSheetsImport } from './GoogleSheetsImport'
@@ -22,11 +26,13 @@ import { buildWeek, calendarWeekday, dayFor, formatDay, formatWeekRange, hasTarg
 import './App.css'
 
 const defaultStore = new SessionStore()
+const journalPersonKey = 'workout-journal-person'
 const weekOrder = [1, 2, 3, 4, 5, 6, 0] as const
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 type ImportDestination = { date: string; weekday: Plan['weekday']; previous?: Plan }
 type Editor = { kind: 'plan'; plan: Plan } | { kind: 'schedule'; plan: Plan; template?: Plan } | { kind: 'results'; session: Session }
+  | ({ kind: 'journal' } & JournalContext)
   | ({ kind: 'sheets' } & ImportDestination) | { kind: 'import'; plan: Plan; previous?: Plan } | { kind: 'reuse'; initialDate: string }
 type Selection = { date: string; planId?: string; weekday?: Plan['weekday'] }
 
@@ -58,6 +64,11 @@ function committedDraft(draft: WorkoutDraft, rows: Session[]) {
 
 function App({ store = defaultStore }: { store?: SessionStore }) {
   const syncStore = useMemo(() => new SyncStore(store.open), [store])
+  const journalStore = useMemo(() => new JournalStore(store.open), [store])
+  const quickNotes = useQuickNoteDrafts()
+  const [journalPerson, setJournalPerson] = useState(() => {
+    try { return sessionStorage.getItem(journalPersonKey) || localPersonId } catch { return localPersonId }
+  })
   const [initialRecovery] = useState(readRecovery)
   const [recoveryError, setRecoveryError] = useState(initialRecovery.error)
   const [selection, setSelection] = useState<Selection>(() => ({
@@ -72,7 +83,11 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [dirty, setDirty] = useState(Boolean(initialRecovery.draft))
-  const [editor, setEditor] = useState<Editor>()
+  const [activeEditor, setEditor] = useState<Editor>()
+  // The journal can open over a set with partially entered performance or skip fields.
+  const journalEditor = activeEditor?.kind === 'journal' ? activeEditor : undefined
+  const editor = activeEditor?.kind === 'journal' ? undefined : activeEditor
+  const [journalError, setJournalError] = useState('')
   const [editorDirty, setEditorDirty] = useState(false)
   const [confirmation, setConfirmation] = useState<{ message: string; onConfirm: () => void }>()
   const saving = useRef(false)
@@ -238,19 +253,26 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   function closeEditor() {
     setEditor(undefined)
     setEditorDirty(false)
-    setError('')
+    if (journalEditor) setJournalError('')
+    else setError('')
+  }
+
+  async function withSave<T>(write: () => Promise<T>) {
+    if (saving.current) throw new Error('A save is in progress.')
+    saving.current = true
+    setBusy(true)
+    try { return await write() }
+    finally { saving.current = false; setBusy(false) }
   }
 
   async function saveEditor(write: () => Promise<void>) {
     if (saving.current) return
-    saving.current = true
-    setBusy(true)
-    setError('')
+    const reportError = journalEditor ? setJournalError : setError
+    reportError('')
     try {
-      await write()
+      await withSave(write)
       closeEditor()
-    } catch (error) { setError((error as Error).message) }
-    finally { saving.current = false; setBusy(false) }
+    } catch (error) { reportError((error as Error).message) }
   }
 
   function savePlan(original: Plan, exercises: PlanExercise[]) {
@@ -393,6 +415,22 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   }
 
   const status = <p role="status" aria-live="polite">{message || 'Confirm a save to add your workout to local history.'}</p>
+  const journalDate = showSession && session ? session.date : date
+  const note = quickNotes.get(journalPerson, journalDate)
+  const journal = selectedDay && <DailyJournal store={journalStore} date={journalDate} personId={journalPerson}
+    compact={showSession} disabled={busy || loading} note={note}
+    week={draft ? undefined : { first: selectedWeek[0].date, last: selectedWeek[selectedWeek.length - 1].date,
+      onSelect: date => selectWorkout({ date }) }}
+    onNote={text => quickNotes.update(journalPerson, journalDate, text)}
+    onSaveNote={() => withSave(async () => {
+      await journalStore.addNote(journalPerson, journalDate, note)
+      quickNotes.update(journalPerson, journalDate, '')
+    })}
+    onOpen={context => { setJournalError(''); setEditor({ kind: 'journal', ...context }) }}
+    onPerson={id => {
+      setJournalPerson(id)
+      try { sessionStorage.setItem(journalPersonKey, id) } catch { /* Selection still applies in this tab. */ }
+    }} />
 
   return <main className={showSession ? 'runner runner-active' : 'runner'}>
     <header className="app-header">
@@ -401,6 +439,19 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
       <SyncPanel store={syncStore} requestConfirmation={requestConfirmation} />
     </header>
     {confirmation && <ConfirmationDialog {...confirmation} onDismiss={() => setConfirmation(undefined)} />}
+    {journalEditor && <JournalEditor context={journalEditor} busy={busy} error={journalError}
+      onChange={() => { setEditorDirty(true); setJournalError('') }} onCancel={editorActions.onCancel}
+      onSave={fields => void saveEditor(async () => {
+        await journalStore.save(journalEditor.personId, journalEditor.date, fields, journalEditor.entry)
+        if (journalEditor.quickNote) quickNotes.update(journalEditor.personId, journalEditor.date, '')
+        setMessage('Journal entry saved on this device.')
+      })}
+      onDelete={() => {
+        const entry = journalEditor.entry
+        if (entry) requestConfirmation(`Delete the journal entry for ${journalEditor.personName} on ${formatDay(journalEditor.date)}?`, () => {
+          void saveEditor(async () => { await journalStore.remove(entry); setMessage('Journal entry deleted.') })
+        })
+      }} />}
     <PwaStatus canReload={!dirty && !editorDirty && !busy && !loading && !recoveryError} />
     {!showSession && !importing && editor?.kind !== 'reuse' && (session?.demo ?? plan?.demo) && <aside className="demo"><strong>DEMO workspace</strong><span>Practice sessions use sample data. To practice on another date, set Workout weekday to Monday.</span></aside>}
     {!editor && !draft && <WeeklyPlanner week={selectedWeek} selectedDate={date} today={currentDate}
@@ -425,7 +476,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
             onSave={corrections => saveCorrections(editor.session, corrections)} />
           : showSession && draft && sessionDay !== undefined ? <>
           <GuidedWorkout key={draft.session.id} draft={draft} day={dayFor(sessionDay)} history={history} busy={busy || loading} error={error}
-            onChange={keepDraft} onError={setError} onFinish={() => persist(true)} />
+            journal={journal} onChange={keepDraft} onError={setError} onFinish={() => persist(true)} />
           <div className="actions session-actions">
             {draft.session.status === 'active' && <button disabled={busy || loading} onClick={() => persist(false)}>Save session</button>}
             {draft.session.status === 'completed' && <button disabled={busy || dirty || loading} onClick={() => openEditor({ kind: 'results', session: draft.session })}>Correct recorded results</button>}
@@ -496,6 +547,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
               : 'This recurring plan has no sets. Use Schedule workout to add training for this date.')}
             {!plan && 'Use Schedule workout or Import from Google Sheets to add training for this date.'}
           </p>}
+          {journal}
           {plan && plan.exercises.length > 0 && (datePlan || hasSets) && <ul className="plan-preview">{plan.exercises.map((exercise, index) => {
             const targets = plannedSets(exercise)
             if (!datePlan && !targets.length) return null
@@ -508,15 +560,17 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
           })}</ul>}
         </>}
       </section>
-      {editor?.kind !== 'reuse' && <aside className="history" aria-label="Saved sessions">
-        <h2>On this device</h2><p>Saved workouts · {date}</p>
-        {records.filter(row => row.date === date).length === 0 && <p>No saved sessions for this date.</p>}
-        {records.filter(row => row.date === date).map(row => <button key={row.id} disabled={busy || dirty || loading || Boolean(editor) || (row.status === 'active' && Boolean(recoveryError))} onClick={() => reopen(row)}>
-          {row.demo ? 'DEMO ' : ''}{row.date} · {row.status}<small>Open saved workout · {row.id.slice(0, 8)}</small>
-        </button>)}
-        {dirty && <p>Save your draft before opening another workout.</p>}
-        <button disabled={busy || loading || Boolean(editor)} onClick={() => void refresh()}>Retry storage / refresh history</button>
-      </aside>}
+      {editor?.kind !== 'reuse' && <div className="day-sidebar">
+        <aside className="history" aria-label="Saved sessions">
+          <h2>On this device</h2><p>Saved workouts · {date}</p>
+          {records.filter(row => row.date === date).length === 0 && <p>No saved sessions for this date.</p>}
+          {records.filter(row => row.date === date).map(row => <button key={row.id} disabled={busy || dirty || loading || Boolean(editor) || (row.status === 'active' && Boolean(recoveryError))} onClick={() => reopen(row)}>
+            {row.demo ? 'DEMO ' : ''}{row.date} · {row.status}<small>Open saved workout · {row.id.slice(0, 8)}</small>
+          </button>)}
+          {dirty && <p>Save your draft before opening another workout.</p>}
+          <button disabled={busy || loading || Boolean(editor)} onClick={() => void refresh()}>Retry storage / refresh history</button>
+        </aside>
+      </div>}
     </div>
     {showSession && sessionDays}
     {!showSession && !editor && <footer className="save-status">{status}{error && <p role="alert">{error}</p>}</footer>}

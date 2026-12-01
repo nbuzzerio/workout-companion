@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { draftKey, skipSets, startGuidedWorkout } from './guided-workout'
+import { JournalStore } from './journal-store'
 import { SessionStore } from './storage'
 import { createSession, demoPlan, type Plan, type Session } from './workouts'
 
@@ -182,6 +183,28 @@ test('save requires confirmation, reports a denied write, and can reopen the sam
   click('Resume Workout')
   expect(valueOf('DB Deadlift set 2 pounds')).toBe('57')
   expect(screen.getByText('55 lb × 10')).toBeDefined()
+})
+
+test('a failed quick note save keeps the observation and the unrecorded set available for retry', async () => {
+  const savedNote = { version: 1 as const, revision: crypto.randomUUID(), personId: 'local', date: '2026-11-23', notes: 'Felt steady.' }
+  vi.spyOn(JournalStore.prototype, 'day').mockResolvedValue({ entry: undefined, people: [] })
+  const save = vi.spyOn(JournalStore.prototype, 'addNote').mockRejectedValueOnce(new Error('Journal storage unavailable'))
+    .mockResolvedValueOnce(savedNote)
+  render(<App store={memoryStore()} />)
+  await start()
+  change('DB Deadlift set 1 reps', '9')
+  const before = localStorage.getItem(draftKey)
+  click('Quick note')
+  change('Quick observation', savedNote.notes)
+  await waitFor(() => expect((button('Save note') as HTMLButtonElement).disabled).toBe(false))
+  click('Save note')
+  await screen.findByText('Journal storage unavailable')
+  expect(valueOf('Quick observation')).toBe(savedNote.notes)
+  click('Save note')
+  await screen.findByText('Quick note saved.')
+  expect(save.mock.calls).toEqual(Array(2).fill(['local', '2026-11-23', 'Felt steady.']))
+  expect(valueOf('DB Deadlift set 1 reps')).toBe('9')
+  expect(localStorage.getItem(draftKey)).toBe(before)
 })
 
 test('a partially typed machine position survives reload and blocks recording until valid', async () => {

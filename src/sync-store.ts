@@ -1,6 +1,7 @@
 import { allStores, markLocalChange, markSyncControl, openDatabase, request, transaction } from './database'
 import { associationsSchema, keyOf, same, type Association, type ExchangeResponse, type Kind, type Operation, type Person, type Snapshot, type Space, type Value } from './sync'
 import type { Session } from './workouts'
+import type { JournalEntry } from './journal'
 
 export interface Settings {
   id: 'settings'; deviceId: string; enabled: boolean; phase: 'local' | 'initial' | 'recovery' | 'ready'
@@ -14,7 +15,7 @@ export interface Settings {
 export interface Meta { id: string; version: string | null; people: Association[]; deleted?: boolean; server?: Snapshot }
 export interface Pending { id: string; key: string; kind: Kind; recordId: string; value: Value | null; people: Association[]; after?: string; operation?: Operation }
 export interface Conflict { id: string; kind: Kind; recordId: string; code: string; current: Snapshot | null; local: Value | null; people: Association[]; generation: string }
-export interface Backup { id: string; createdAt: string; reason: string; plans: Value[]; sessions: Value[]; outbox: Pending[]; metadata: Meta[]; conflicts: Conflict[]; settings: Settings; draft?: string | null; formatVersion?: 2; people?: Person[]; spaces?: Space[]; staged?: Snapshot[] }
+export interface Backup { id: string; createdAt: string; reason: string; plans: Value[]; sessions: Value[]; journals?: JournalEntry[]; outbox: Pending[]; metadata: Meta[]; conflicts: Conflict[]; settings: Settings; draft?: string | null; formatVersion?: 2; people?: Person[]; spaces?: Space[]; staged?: Snapshot[] }
 const storeFor = (kind: Kind) => kind === 'plan' ? 'plans' : 'sessions'
 const getSettings = (tx: IDBTransaction) => request(tx.objectStore('syncSettings').get('settings')) as Promise<Settings>
 const all = <T>(tx: IDBTransaction, store: string) => request(tx.objectStore(store).getAll()) as Promise<T[]>
@@ -38,7 +39,7 @@ export async function enqueue(tx: IDBTransaction, kind: Kind, value: Value | nul
   if (conflict) await request(tx.objectStore('syncConflicts').put({ ...conflict, local: value, people: p.people, generation: crypto.randomUUID() }))
 }
 async function backup(tx: IDBTransaction, reason: string, draft?: string | null): Promise<Backup> {
-  const b: Backup = { formatVersion: 2, id: crypto.randomUUID(), createdAt: new Date().toISOString(), reason, plans: await all(tx, 'plans'), sessions: await all(tx, 'sessions'), outbox: await all(tx, 'syncOutbox'), metadata: await all(tx, 'syncMeta'), conflicts: await all(tx, 'syncConflicts'), settings: await getSettings(tx), people: await all(tx, 'syncPeople'), spaces: await all(tx, 'syncSpaces'), staged: (await all<{ snapshot: Snapshot }>(tx, 'syncRemote')).map(x => x.snapshot), ...(draft === undefined ? {} : { draft }) }
+  const b: Backup = { formatVersion: 2, id: crypto.randomUUID(), createdAt: new Date().toISOString(), reason, plans: await all(tx, 'plans'), sessions: await all(tx, 'sessions'), journals: await all(tx, 'journals'), outbox: await all(tx, 'syncOutbox'), metadata: await all(tx, 'syncMeta'), conflicts: await all(tx, 'syncConflicts'), settings: await getSettings(tx), people: await all(tx, 'syncPeople'), spaces: await all(tx, 'syncSpaces'), staged: (await all<{ snapshot: Snapshot }>(tx, 'syncRemote')).map(x => x.snapshot), ...(draft === undefined ? {} : { draft }) }
   await request(tx.objectStore('syncBackups').add(b)); return b
 }
 async function install(tx: IDBTransaction, s: Snapshot) {

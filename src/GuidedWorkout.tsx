@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { getGuide, guideSteps, movePastSkipped, movePrevious, readActual, recordFeedback, recordSet, setActual, skipSets, type WorkoutDraft } from './guided-workout'
 import { ExerciseFeedbackFields, ExerciseFeedbackSummary } from './ExerciseFeedback'
 import { ExerciseProgression } from './ExerciseProgression'
@@ -11,13 +11,14 @@ interface Props {
   day: string
   history: readonly Session[]
   busy: boolean
+  journal: ReactNode
   error: string
   onChange: (draft: WorkoutDraft) => void
   onError: (message: string) => void
   onFinish: () => void
 }
 
-export function GuidedWorkout({ draft, day, history, busy, error, onChange, onError, onFinish }: Props) {
+export function GuidedWorkout({ draft, day, history, busy, error, journal, onChange, onError, onFinish }: Props) {
   const { session, fields } = draft
   const guide = getGuide(session)
   const steps = guideSteps(guide)
@@ -50,6 +51,7 @@ export function GuidedWorkout({ draft, day, history, busy, error, onChange, onEr
         <button type="button" disabled={busy || !steps.length} onClick={goBack}>Previous Set</button>
         <button type="button" className="primary" disabled={busy} onClick={onFinish}>Finish Workout</button>
       </div>}
+      {journal}
       {session.exercises.map((exercise, index) => (!completed || guide.sets[index].length > 0 || exercise.feedback) && <section className="summary-exercise" key={index}>
         <h3>{exercise.name}</h3>
         <ol>{guide.sets[index].map(({ target, outcome }, setIndex) => <li key={setIndex}>
@@ -114,6 +116,7 @@ export function GuidedWorkout({ draft, day, history, busy, error, onChange, onEr
       </div>
       {skipped && !fields && <div className="skip-actions"><button type="button" disabled={busy} onClick={() => advance(true)}>Record This Set</button></div>}
     </form>
+    {journal}
     <SkipControls key={`skip-${guide.cursor}`} busy={busy} onSkip={(scope, reason) => onChange({ session: skipSets(session, scope, reason) })} />
     <details key={`feedback-${step.exerciseIndex}`} className="feedback-details">
       <summary>Exercise feedback</summary>
