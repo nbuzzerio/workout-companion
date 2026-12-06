@@ -2,13 +2,13 @@ import { expect, test } from '@playwright/test'
 import { appConfig } from '../../config/app.ts'
 import { confirmAction } from '../support/confirmation.ts'
 
-const headers = '.\tDate\tDay\tExercise\tTarget\tActual\tRIR\tMobility\tPain/Notes\tCoach Notes'
+const headers = '.\tDate\tDay\tExercise\tTarget\tActual\tRIR\tMobility\tPain/Notes\tCoach Notes\tMuscle Targets'
 const date = '2026-11-18'
 const rows = [
   `CURRENT WEEK\t${date}\tMon\tDB Deadlift\t46 lb×10 | 55 lb×10 | 63 lb×10 | 72 lb×8\t46 lb×9 | Skipped | Skipped | Skipped\t4+\t🟡 Tight\tLeft side tired No pain\t'=1+1`,
   `CURRENT WEEK\t${date}\tMon\tLeg Extension\tP9×12 | P10×10\tP9×12 | Skipped\t\t🟢 Great\t\t`,
   `CURRENT WEEK\t${date}\tMon\tSeated Military Press\t20 lb×10\tSkipped (Time limit)\t\t🔴 Very tight\t\t`,
-].join('\n')
+].map(row => `${row}\t`).join('\n')
 
 test('previews and copies a completed workout, then re-exports it unchanged after reload', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])

@@ -42,7 +42,7 @@ function SheetsPreview({ session, day }: Props) {
 
   return <section className="sheets-preview" aria-labelledby={heading}>
     <h3 id={heading}>Google Sheets preview</h3>
-    <p>Use Copy Rows to paste below your existing spreadsheet headers.</p>
+    <p>Use Copy With Headers for a new sheet. Before using Copy Rows in an existing sheet, add Muscle Targets after Coach Notes.</p>
     <div className="actions">
       <button type="button" className="primary" disabled={copying || rows.length === 0} onClick={() => void copy(false)}>Copy Rows</button>
       <button type="button" disabled={copying} onClick={() => void copy(true)}>Copy With Headers</button>

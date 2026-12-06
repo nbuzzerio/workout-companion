@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { draftKey, startGuidedWorkout, type WorkoutDraft } from './guided-workout'
-import { sheetsHeaders, sheetsTsv } from './sheets-export'
+import { sheetsHeaders, sheetsLegacyHeaders, sheetsTsv } from './sheets-export'
 import { openDatabase, SessionStore } from './storage'
 import { planSchema, sessionSchema } from './sync'
 import { SyncStore } from './sync-store'
@@ -17,7 +17,7 @@ const importAction = 'Import from Google Sheets'
 const target = { kind: 'weight', pounds: 46, reps: 10, perSide: true } as const
 const actual = { ...target, pounds: 99, reps: 2 }
 const sheet = sheetsTsv([
-  sheetsHeaders,
+  sheetsLegacyHeaders,
   ['CURRENT WEEK', '2026-11-09', 'Mon', 'DB Split Squat', formatCompactSet(target), formatCompactSet(actual), '4+', 'Tight', 'Sore knee', 'Slow down'],
   ['CURRENT WEEK', '2026-11-09', 'Mon', 'Side Plank', '35 sec per side | Easy cooldown', '44 sec', '', '', '', ''],
   ['CURRENT WEEK', '2026-11-09', 'Mon', 'Optional cooldown', '', '', '', '', '', ''],
@@ -230,4 +230,42 @@ test('a reviewed reimport replaces only its one-time plan and rejects a stale co
   expect(replacement.exercises[0].coachNotes).toBeUndefined()
   expect((await store.plans()).find(plan => plan.demo)).toEqual(demoPlan)
   await expect(store.saveImportedPlan(original, original)).rejects.toThrow('plan for this date and day changed')
+})
+
+test('keeps muscle assignments through blank-cell and omitted-column imports into the selected calendar date', async () => {
+  const store = workoutStore()
+  const recurring = structuredClone(demoPlan)
+  recurring.exercises[0].musclesSource = 'glutes:high, hamstrings:medium'
+  recurring.exercises[1].musclesSource = 'raw legacy metadata'
+  await store.ensurePlan(recurring)
+  render(<App store={store} />)
+  await waitFor(() => expect(button(importAction).disabled).toBe(false))
+  const monday = '2026-11-30'
+  change('Workout date', monday)
+  const rows = [
+    ['CURRENT WEEK', '', 'Mon', 'DB Deadlift', '46 lb×10', '', '', '', '', ''],
+    ['CURRENT WEEK', '', 'Mon', 'Leg Extension', 'P9×12', '', '', '', '', ''],
+  ]
+
+  async function saveImport(tsv: string) {
+    click(importAction)
+    change('Paste Google Sheets cells', tsv)
+    click('Preview import')
+    expect(screen.getByText('Mon · Date omitted')).toBeDefined()
+    expect(screen.queryByText(/spreadsheet date.*differ/)).toBeNull()
+    const preview = within(screen.getByRole('region', { name: 'Exercises and targets' }))
+    expect(preview.getByText('Muscle targets: glutes:high, hamstrings:medium')).toBeDefined()
+    click('Review and edit exercises')
+    click('Confirm import')
+    await screen.findByText(`Workout plan imported for Mon · ${monday}.`)
+    const [plan] = (await store.plans()).filter(plan => plan.workoutDate)
+    expect(plan).toMatchObject({ workoutDate: monday, weekday: 1 })
+    expect(plan.exercises.map(exercise => exercise.musclesSource)).toEqual(['glutes:high, hamstrings:medium', 'raw legacy metadata'])
+    return plan
+  }
+
+  const first = await saveImport(sheetsTsv([sheetsHeaders, ...rows.map(row => [...row, ''])]))
+  const second = await saveImport(sheetsTsv([sheetsLegacyHeaders, ...rows].map(row => row.filter((_, index) => index !== 1))))
+  expect(second.id).toBe(first.id)
+  expect((await store.plans()).find(plan => plan.demo)).toEqual(recurring)
 })

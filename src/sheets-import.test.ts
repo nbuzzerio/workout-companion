@@ -1,7 +1,8 @@
 import { expect, test } from 'vitest'
 import { recordFeedback, recordSet, skipSets, startGuidedWorkout } from './guided-workout'
-import { sheetsHeaders, sheetsRows, sheetsTsv } from './sheets-export'
-import { parseSheetsWorkout, type SheetsExercise } from './sheets-import'
+import { sheetsHeaders, sheetsLegacyHeaders, sheetsRows, sheetsTsv } from './sheets-export'
+import { carrySavedMuscleTargets, parseSheetsWorkout, type SheetsExercise } from './sheets-import'
+import { muscleIntensityLevels, muscleRegionIds } from './muscle-diagram'
 import { demoPlan, formatCompactSet, validateSession, type Plan } from './workouts'
 
 const date = '2026-11-18'
@@ -26,7 +27,9 @@ const exercises: SheetsExercise[] = [
 function workoutPlan(items: SheetsExercise[]): Plan {
   return {
     ...demoPlan,
-    exercises: items.map(({ name, targets }, index) => ({ id: `exercise-${index}`, name, sets: [], prescription: targets })),
+    exercises: items.map(({ name, targets, musclesSource }, index) => ({
+      id: `exercise-${index}`, name, sets: [], prescription: targets, ...(musclesSource !== undefined && { musclesSource }),
+    })),
   }
 }
 
@@ -41,7 +44,7 @@ function exportedRows() {
 
 test.each([false, true])('imports exported exercise order and targets with headers=%s', withHeaders => {
   const rows = exportedRows()
-  expect(rows[0].slice(5)).toEqual(['40 lb×6 | Skipped (Fatigue | back felt tight)', '4+', '🟡 Tight', 'Sore then fine', 'Lower slowly'])
+  expect(rows[0].slice(5)).toEqual(['40 lb×6 | Skipped (Fatigue | back felt tight)', '4+', '🟡 Tight', 'Sore then fine', 'Lower slowly', ''])
   expect(rows[7][4]).toBe('')
   const result = parseSheetsWorkout(sheetsTsv(withHeaders ? [sheetsHeaders, ...rows] : rows))
   const expected = exercises.map((exercise, index) => ({
@@ -61,6 +64,68 @@ test.each([false, true])('imports exported exercise order and targets with heade
 
 const row = (name = 'DB Deadlift', target = '46 lb×10', rowDate = date, rowDay = day) =>
   ['CURRENT WEEK', rowDate, rowDay, name, target, '', '', '', '', '']
+
+const omitDate = (cells: readonly string[]) => cells.filter((_, index) => index !== 1)
+
+test.each([false, true])('supports all four column layouts with headers=%s', withHeaders => {
+  for (const hasMuscles of [false, true]) {
+    for (const hasDate of [false, true]) {
+      const headers = hasMuscles ? sheetsHeaders : sheetsLegacyHeaders
+      const cells = hasMuscles ? [...row(), ' upper-back : Medium, Arms:low, chest:HIGH '] : row()
+      const rows = withHeaders ? [headers, cells] : [cells]
+      expect(parseSheetsWorkout(sheetsTsv(hasDate ? rows : rows.map(omitDate)))).toEqual({
+        day, ...(hasDate && { date }), exercises: [{
+          name: 'DB Deadlift', targets: [{ kind: 'weight', pounds: 46, reps: 10 }], actuals: [],
+          ...(hasMuscles && { musclesSource: 'chest:high, arms:low, upper-back:medium' }),
+        }],
+      })
+    }
+  }
+})
+
+test('accepts blank optional cells and uses the first explicit date to identify the source workout', () => {
+  const blank = row('Floor press', '40 lb×8', ' ')
+  const explicit = row('Side plank', '40 sec')
+  expect(parseSheetsWorkout(sheetsTsv([sheetsHeaders, [...blank, ' '], explicit, blank]))).toMatchObject({ date, day })
+  const undated = parseSheetsWorkout(sheetsTsv([sheetsHeaders, [...blank, ' '], blank]))
+  expect(undated.date).toBeUndefined()
+  expect(undated.exercises.every(exercise => exercise.musclesSource === undefined)).toBe(true)
+  expect(() => parseSheetsWorkout(sheetsTsv([sheetsHeaders, blank, explicit, row('Squat', '', '2026-11-25')]))).toThrow(/Lines 3 and 4 have different Date values/u)
+  expect(() => parseSheetsWorkout(sheetsTsv([sheetsHeaders, blank, row('Squat', '', 'tomorrow')]))).toThrow(/Line 3 needs a valid Date/u)
+})
+
+test.each([
+  ['triceps:high', /Unknown muscle "triceps".*arms/u],
+  ['chest:3', /Invalid intensity "3" for chest.*none, low, medium, high/u],
+  ['chest high', /Use comma-separated muscle:intensity pairs/u],
+  ['chest:high, chest:low', /Muscle "chest" appears more than once/u],
+])('reports the spreadsheet line, exercise and correction for %s', (cell, hint) => {
+  const text = sheetsTsv([sheetsHeaders, [...row('Floor press'), cell]])
+  expect(() => parseSheetsWorkout(text)).toThrow(/Line 2, Muscle Targets for "Floor press"/u)
+  expect(() => parseSheetsWorkout(text)).toThrow(hint)
+})
+
+test('round-trips every canonical muscle identifier and intensity through a session export', () => {
+  const source = muscleRegionIds.map((muscle, index) => `${muscle}:${muscleIntensityLevels[index % muscleIntensityLevels.length]}`).join(', ')
+  const imported = parseSheetsWorkout(sheetsTsv([[...row(), source]]))
+  const session = startGuidedWorkout(workoutPlan(imported.exercises), date)
+  expect(session.exercises[0].musclesSource).toBe(source)
+  const rows = sheetsRows(session, day)
+  expect(rows[0][10]).toBe(source)
+  expect(parseSheetsWorkout(sheetsTsv([sheetsHeaders, ...rows]))).toEqual(imported)
+})
+
+test('retains optional saved metadata by name and occurrence, even when older metadata is opaque', () => {
+  const blank = [...row('  DB  Deadlift '), '']
+  const workout = parseSheetsWorkout(sheetsTsv([[...row(), 'chest:high'], blank, row()]))
+  const existing = [
+    { name: 'DB Deadlift', musclesSource: 'arms:low' },
+    { name: 'db deadlift', musclesSource: 'upper-back:medium' },
+    { name: 'DB Deadlift', musclesSource: 'raw legacy metadata' },
+  ]
+  expect(carrySavedMuscleTargets(workout, existing).exercises.map(exercise => exercise.musclesSource))
+    .toEqual(['chest:high', 'upper-back:medium', 'raw legacy metadata'])
+})
 
 test.each(['\n', '\r\n'])('reads quoted Sheets cells and optional blanks with line ending %j', newline => {
   const target = `3×8 at RPE 7${newline}Pause at the bottom\t"2 sec"`
@@ -133,18 +198,18 @@ test('reads Actuals from legacy and edited exports and keeps blank and skip-only
 })
 
 test.each([
-  ['2026-11-25', 'Mon'],
-  [date, 'Wed'],
-])('rejects rows from a second Date or Day (%s %s)', (otherDate, otherDay) => {
+  ['2026-11-25', 'Mon', /Lines 2 and 3 have different Date values \(2026-11-18 and 2026-11-25\)/u],
+  [date, 'Wed', /Lines 2 and 3 have different Day values \(Mon and Wed\)/u],
+])('rejects rows from a second Date or Day (%s %s)', (otherDate, otherDay, error) => {
   const tsv = sheetsTsv([sheetsHeaders, row(), row('Side Plank', '40 sec', otherDate, otherDay)])
-  expect(() => parseSheetsWorkout(tsv)).toThrow(`Lines 2 and 3 have different workout days (${date} ${day} and ${otherDate} ${otherDay}). Copy rows for one Date and Day at a time.`)
+  expect(() => parseSheetsWorkout(tsv)).toThrow(error)
 })
 
 test.each([
   ['', /No exercises found/u],
   [sheetsTsv([sheetsHeaders]), /No exercises found/u],
-  [sheetsTsv([row().slice(0, -1)]), /Line 1 has 9 columns.*Copy all 10/u],
-  [sheetsTsv([[...row(), 'Unexpected cell']]), /Line 1 has 11 columns.*Copy all 10/u],
+  [sheetsTsv([row().slice(0, -1)]), /Line 1 has 9 columns.*through Coach Notes/u],
+  [sheetsTsv([[...row(), '', 'Unexpected cell']]), /Line 1 has 12 columns.*through Coach Notes/u],
   [sheetsTsv([['', ...row().slice(1)]]), /Line 1 must start with the CURRENT WEEK marker/u],
   [sheetsTsv([row('Squat', '46 lb×10', '2026-02-29')]), /Line 1 needs a valid Date in YYYY-MM-DD format/u],
   [sheetsTsv([row('Squat', '46 lb×10', date, '')]), /Line 1 is missing a Day/u],

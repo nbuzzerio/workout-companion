@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { readFileSync } from 'node:fs'
 import { appConfig } from '../../config/app.ts'
 import { confirmAction } from '../support/confirmation.ts'
 
@@ -59,14 +60,14 @@ test('round-trips a completed workout on a narrow mobile screen', async ({ page,
   const exportPreview = page.getByRole('region', { name: 'Google Sheets preview' })
   await exportWorkout.click()
   await expect(exportPreview.getByRole('row').nth(1).getByRole('cell')).toHaveText([
-    'CURRENT WEEK', '2026-11-23', 'Fri', 'Side plank', '40 sec per side', '38 sec per side', '4+', '🟡 Tight', 'Sore after warmup', 'Keep hips raised',
+    'CURRENT WEEK', '2026-11-23', 'Fri', 'Side plank', '40 sec per side', '38 sec per side', '4+', '🟡 Tight', 'Sore after warmup', 'Keep hips raised', '',
   ])
   await exportPreview.getByRole('button', { name: 'Copy With Headers' }).click()
   await expect(exportPreview.getByRole('status')).toHaveText('Rows and headers copied.')
   await page.getByRole('button', { name: 'Back to plan' }).click()
   await page.getByRole('button', { name: 'Import from Google Sheets' }).click()
   await paste.press('ControlOrMeta+V')
-  await expect(paste).toHaveValue(/Coach Notes\s+CURRENT WEEK.*Keep hips raised/su)
+  await expect(paste).toHaveValue(/Muscle Targets\s+CURRENT WEEK.*Keep hips raised/su)
   await page.getByRole('button', { name: 'Preview import' }).click()
   const importPreview = page.getByRole('region', { name: 'Exercises and targets' })
   await expect(importPreview.getByText('40 sec per side', { exact: true })).toBeVisible()
@@ -97,6 +98,79 @@ test('round-trips a completed workout on a narrow mobile screen', async ({ page,
   await expect(completed).toHaveCount(2)
   await exportWorkout.click()
   await expect(exportPreview.getByRole('row').nth(1).getByRole('cell')).toHaveText([
-    'CURRENT WEEK', '2026-11-23', 'Fri', 'Side plank', '38 sec per side', '41 sec per side', '', '', '', 'Keep hips raised',
+    'CURRENT WEEK', '2026-11-23', 'Fri', 'Side plank', '38 sec per side', '41 sec per side', '', '', '', 'Keep hips raised', '',
   ])
+})
+
+test('imports optional dates and muscle targets, visualizes them, and round-trips them through Sheets', async ({ page, context }) => {
+  const sample = readFileSync(new URL('../fixtures/sheets-muscle-targets.tsv', import.meta.url), 'utf8')
+  const date = '2026-11-30'
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.setViewportSize({ width: 390, height: 740 })
+  await page.goto(appConfig.basePath)
+  const importButton = page.getByRole('button', { name: 'Import from Google Sheets' })
+  await expect(importButton).toBeEnabled()
+  await page.getByLabel('Workout date').fill(date)
+  await importButton.click()
+  const paste = page.getByLabel('Paste Google Sheets cells')
+  const previewButton = page.getByRole('button', { name: 'Preview import' })
+  await paste.fill(sample.replace('chest:high', 'chest:extreme'))
+  await previewButton.click()
+  await expect(page.getByRole('alert')).toContainText('Line 2, Muscle Targets for "Floor press". Invalid intensity "extreme" for chest.')
+  await paste.fill(sample)
+  await previewButton.click()
+  const preview = page.getByRole('region', { name: 'Exercises and targets' })
+  await expect(preview.getByText('Mon · Date omitted')).toBeVisible()
+  await expect(preview.getByText(`Mon · ${date}`)).toBeVisible()
+  await expect(preview.getByText('Muscle targets: chest:high, arms:low')).toBeVisible()
+  await page.getByRole('button', { name: 'Review and edit exercises' }).click()
+  const press = page.getByRole('article').filter({ has: page.getByLabel('Exercise 1 name') })
+  await press.getByText('Muscle targets for Floor press', { exact: true }).click()
+  await expect(press.getByRole('group', { name: 'Chest intensity' }).getByRole('radio', { name: 'High' })).toBeChecked()
+  const fill = (region: string) => `[data-muscle-region="${region}"] path`
+  await expect(press.locator(fill('chest')).first()).toHaveCSS('fill', 'rgb(224, 94, 89)')
+  await press.getByRole('button', { name: 'Arms Low' }).click()
+  await press.getByRole('group', { name: 'Arms intensity' }).getByRole('radio', { name: 'Medium' }).check()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.getByRole('button', { name: 'Confirm import' }).click()
+  await expect(page.getByText(`Workout plan imported for Mon · ${date}.`)).toBeVisible()
+  await page.reload()
+  await page.getByLabel('Workout date').fill(date)
+  await expect(page.getByRole('heading', { name: /Imported workout/ })).toBeVisible()
+  await page.getByText('Muscle Heatmap', { exact: true }).click()
+  const heatmap = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: /^Muscle Heatmap$/u }) })
+  await expect(heatmap.getByRole('button', { name: 'Arms Medium' })).toBeVisible()
+  await heatmap.getByLabel('Heatmap exercise').selectOption({ label: 'Hip bridge' })
+  await heatmap.getByRole('button', { name: 'Back', exact: true }).click()
+  await expect(heatmap.locator(fill('glutes')).first()).toHaveCSS('fill', 'rgb(243, 146, 66)')
+  await expect(heatmap.locator(fill('hamstrings')).first()).toHaveCSS('fill', 'rgb(242, 208, 79)')
+
+  await page.getByRole('button', { name: 'Start Workout' }).click()
+  await page.getByLabel('Floor press set 1 pounds').fill('40')
+  await page.getByLabel('Floor press set 1 reps').fill('8')
+  await page.getByRole('button', { name: 'Next Exercise' }).click()
+  await page.getByLabel('Hip bridge set 1 seconds').fill('30')
+  await page.getByRole('button', { name: 'Review Workout' }).click()
+  await confirmAction(page, 'Finish Workout')
+  await page.getByRole('button', { name: 'Export to Google Sheets' }).click()
+  const exported = page.getByRole('region', { name: 'Google Sheets preview' })
+  await expect(exported.getByRole('columnheader').last()).toHaveText('Muscle Targets')
+  await expect(exported.getByRole('row').nth(1).getByRole('cell').last()).toHaveText('chest:high, arms:medium')
+  await expect(exported.getByRole('row').nth(2).getByRole('cell').last()).toHaveText('glutes:medium, hamstrings:low')
+  await exported.getByRole('button', { name: 'Copy With Headers' }).click()
+  await expect(exported.getByRole('status')).toHaveText('Rows and headers copied.')
+
+  await page.getByRole('button', { name: 'Back to plan' }).click()
+  await page.getByLabel('Workout date').fill('2026-12-07')
+  await importButton.click()
+  await paste.press('ControlOrMeta+V')
+  await previewButton.click()
+  await expect(preview.getByText(/The spreadsheet date differs from the selected workout/u)).toBeVisible()
+  await expect(preview.getByText('Muscle targets: chest:high, arms:medium')).toBeVisible()
+  await expect(preview.getByText('Muscle targets: glutes:medium, hamstrings:low')).toBeVisible()
+  await page.getByRole('button', { name: 'Review and edit exercises' }).click()
+  await page.getByRole('button', { name: 'Confirm import' }).click()
+  await expect(page.getByText('Workout plan imported for Mon · 2026-12-07.')).toBeVisible()
+  await page.getByText('Muscle Heatmap', { exact: true }).click()
+  await expect(heatmap.getByRole('button', { name: 'Arms Medium' })).toBeVisible()
 })

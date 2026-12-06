@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { ExerciseFeedbackSummary } from './ExerciseFeedback'
 import { ExerciseProgression } from './ExerciseProgression'
+import { MuscleDiagram } from './MuscleDiagram'
 import { PerformanceFields } from './PerformanceFields'
 import { readActual } from './guided-workout'
+import { formatMuscleTargets, readSavedMuscleTargets } from './muscle-targets'
 import { isStandardPerformance, plannedSets, type PlanExercise, type Performance, type Plan, type Session } from './workouts'
 
 const targetDefaults = {
@@ -94,6 +96,12 @@ export function DayWorkoutEditor({ plan, history, weekday, importing, replacing,
             </div>
           </div>
           {exercise.coachNotes && <ExerciseFeedbackSummary feedback={{ coachNotes: exercise.coachNotes }} />}
+          <details className="muscle-heatmap">
+            <summary>Muscle targets for {rowLabel}</summary>
+            <MuscleDiagram value={readSavedMuscleTargets(exercise.musclesSource)} onChange={intensities => {
+              if (!busy) update(index, { ...item, exercise: { ...exercise, musclesSource: formatMuscleTargets(intensities) } })
+            }} />
+          </details>
           <ExerciseProgression history={history} exercises={exerciseReferences} exerciseIndex={index} />
           {targets.map(({ id, base, fields }, setIndex) => {
             const label = `${rowLabel} set ${setIndex + 1}`

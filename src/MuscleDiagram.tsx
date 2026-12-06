@@ -1,21 +1,17 @@
 import { useId, useState } from 'react'
-import { bodyOutline, muscleRegionLabels, muscleViews, type MuscleRegionId } from './muscle-diagram'
+import { bodyOutline, muscleIntensityLabels, muscleIntensityLevels, muscleRegionLabels, muscleViews, type MuscleIntensities, type MuscleRegionId } from './muscle-diagram'
 import './MuscleDiagram.css'
 
-const intensityLabels = { none: 'None', low: 'Low', medium: 'Medium', high: 'High' } as const
-const intensityLevels = ['none', 'low', 'medium', 'high'] as const
 const views = ['front', 'back'] as const
 
 type MuscleView = typeof views[number]
-type Intensity = typeof intensityLevels[number]
-type RegionIntensities = Partial<Record<MuscleRegionId, Intensity>>
 
 const reflected = 'translate(220 0) scale(-1 1)'
 
 function MuscleFigure({ view, activeRegion, intensities, onAdvanceIntensity }: {
   view: MuscleView
   activeRegion: MuscleRegionId
-  intensities: RegionIntensities
+  intensities: MuscleIntensities
   onAdvanceIntensity: (region: MuscleRegionId) => void
 }) {
   const { label, contours, shapes } = muscleViews[view]
@@ -38,15 +34,21 @@ function MuscleFigure({ view, activeRegion, intensities, onAdvanceIntensity }: {
       </g>)}
     </svg>
     <figcaption aria-live="polite" aria-atomic="true">
-      <strong>{muscleRegionLabels[activeRegion]}</strong>{' · '}{intensityLabels[intensities[activeRegion] ?? 'none']}
+      <strong>{muscleRegionLabels[activeRegion]}</strong>{' · '}{muscleIntensityLabels[intensities[activeRegion] ?? 'none']}
     </figcaption>
   </figure>
 }
 
-export function MuscleDiagram() {
+export function MuscleDiagram({ initialIntensities = {}, value, onChange }: {
+  initialIntensities?: MuscleIntensities
+  value?: MuscleIntensities
+  onChange?: (next: MuscleIntensities) => void
+}) {
   const [view, setView] = useState<MuscleView>('front')
   const [activeRegion, setActiveRegion] = useState<MuscleRegionId>(muscleViews.front.shapes[0].id)
-  const [intensities, setIntensities] = useState<RegionIntensities>({})
+  const [localIntensities, setLocalIntensities] = useState(initialIntensities)
+  const intensities = value ?? localIntensities
+  const setIntensities = onChange ?? setLocalIntensities
   const intensityGroup = useId()
 
   function changeView(nextView: MuscleView) {
@@ -57,11 +59,9 @@ export function MuscleDiagram() {
 
   function advanceIntensity(region: MuscleRegionId) {
     setActiveRegion(region)
-    setIntensities(current => {
-      const level = current[region] ?? 'none'
-      const nextIndex = (intensityLevels.indexOf(level) + 1) % intensityLevels.length
-      return { ...current, [region]: intensityLevels[nextIndex] }
-    })
+    const level = intensities[region] ?? 'none'
+    const nextIndex = (muscleIntensityLevels.indexOf(level) + 1) % muscleIntensityLevels.length
+    setIntensities({ ...intensities, [region]: muscleIntensityLevels[nextIndex] })
   }
 
   return <div className="muscle-diagram">
@@ -81,7 +81,7 @@ export function MuscleDiagram() {
             {muscleRegionLabels[id]}
             <span className="muscle-region-intensity">
               <span className="muscle-intensity-swatch" data-intensity={intensity} aria-hidden="true" />
-              {intensityLabels[intensity]}
+              {muscleIntensityLabels[intensity]}
             </span>
           </button>
         })}
@@ -89,11 +89,11 @@ export function MuscleDiagram() {
       <fieldset className="muscle-intensity-picker">
         <legend>{muscleRegionLabels[activeRegion]} intensity</legend>
         <div className="muscle-intensity-choices">
-          {intensityLevels.map(level => <label key={level}>
+          {muscleIntensityLevels.map(level => <label key={level}>
             <input type="radio" name={intensityGroup} value={level} checked={(intensities[activeRegion] ?? 'none') === level}
-              onChange={() => setIntensities(current => ({ ...current, [activeRegion]: level }))} />
+              onChange={() => setIntensities({ ...intensities, [activeRegion]: level })} />
             <span className="muscle-intensity-swatch" data-intensity={level} aria-hidden="true" />
-            {intensityLabels[level]}
+            {muscleIntensityLabels[level]}
           </label>)}
         </div>
       </fieldset>

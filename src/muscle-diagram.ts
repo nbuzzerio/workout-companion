@@ -5,6 +5,11 @@ export const muscleRegionIds = [
 
 export type MuscleRegionId = typeof muscleRegionIds[number]
 
+export const muscleIntensityLevels = ['none', 'low', 'medium', 'high'] as const
+export const muscleIntensityLabels = { none: 'None', low: 'Low', medium: 'Medium', high: 'High' } as const
+export type MuscleIntensity = typeof muscleIntensityLevels[number]
+export type MuscleIntensities = Partial<Record<MuscleRegionId, MuscleIntensity>>
+
 export const muscleRegionLabels: Record<MuscleRegionId, string> = {
   chest: 'Chest',
   shoulders: 'Shoulders',

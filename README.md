@@ -7,7 +7,39 @@ is required. W-01 and W01-02 are already integrated on `main`.
 The existing Monday DEMO plan, typed weight/reps, machine positions, timed sets,
 date-based sessions, previous completed performance, draft recovery, explicit
 save/completion confirmation, saved history and responsive styling are retained.
-Other weekdays currently show no plan. Imports and cloud backup are not implemented.
+
+## Google Sheets workouts
+
+Copy one workout's rows from Sheets and paste them into **Import from Google
+Sheets**. Include the `CURRENT WEEK` marker, `Day` and the columns through
+`Coach Notes`. Keep empty cells in the copied range. The first ten export
+columns retain their original order.
+
+- **Date** is optional. Leave its cells blank or remove the column, keeping
+  the remaining headers when copying. Any supplied dates must match each other
+  and use `YYYY-MM-DD`. The app schedules the import for the selected workout
+  date and weekday and flags any difference in the preview.
+- **Muscle Targets** is the optional last column. Enter comma-separated
+  `muscle:intensity` pairs, with one value per muscle. The heatmap uses `none`,
+  `low`, `medium` and `high`. Its IDs are `chest`, `shoulders`, `arms`,
+  `abdominals`, `upper-back`, `lower-back`, `glutes`, `quadriceps`, `hamstrings`
+  and `calves`. A filled cell sets the exercise’s targets. A blank or omitted
+  cell keeps assignments for matching exercise names in the selected plan.
+- Open **Muscle targets for [exercise]** while reviewing or editing a plan to
+  change its assignments. The plan screen’s **Muscle Heatmap** shows the saved
+  targets by exercise. It also lets you try intensity changes temporarily.
+- On a completed workout, **Export to Google Sheets** includes the session’s
+  muscle assignments. Add `Muscle Targets` after `Coach Notes` in existing sheets
+  before using **Copy Rows**, or use **Copy With Headers** for a new sheet.
+
+Paste this tab-separated example into Sheets or directly into the app. Both
+Date cells are blank. The example is also available as a [TSV fixture](tests/fixtures/sheets-muscle-targets.tsv).
+
+```tsv
+.	Date	Day	Exercise	Target	Actual	RIR	Mobility	Pain/Notes	Coach Notes	Muscle Targets
+CURRENT WEEK		Mon	Floor press	40 lb×8					Keep wrists straight	chest:high, arms:low
+CURRENT WEEK		Mon	Hip bridge	30 sec					Pause at the top	glutes:medium, hamstrings:low
+```
 
 ## Local development
 

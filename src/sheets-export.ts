@@ -1,6 +1,8 @@
+import { formatMuscleTargets, readSavedMuscleTargets } from './muscle-targets'
 import { formatCompactSet, type ExerciseFeedback, type Session } from './workouts'
 
-export const sheetsHeaders = ['.', 'Date', 'Day', 'Exercise', 'Target', 'Actual', 'RIR', 'Mobility', 'Pain/Notes', 'Coach Notes'] as const
+export const sheetsLegacyHeaders = ['.', 'Date', 'Day', 'Exercise', 'Target', 'Actual', 'RIR', 'Mobility', 'Pain/Notes', 'Coach Notes'] as const
+export const sheetsHeaders = [...sheetsLegacyHeaders, 'Muscle Targets'] as const
 export const sheetsWeekMarker = 'CURRENT WEEK'
 export const sheetsSetSeparator = ' | '
 type Cells<Headers extends readonly string[]> = { [Index in keyof Headers]: string | undefined }
@@ -38,6 +40,7 @@ export function sheetsRows(session: Session, day: string) {
     const row: Cells<typeof sheetsHeaders> = [
       sheetsWeekMarker, session.date, day, exercise.name, targets.map(formatCompactSet).join(sheetsSetSeparator),
       actual.join(sheetsSetSeparator), rir, mobility && sheetsMobilityLabels[mobility], painNotes, coachNotes,
+      formatMuscleTargets(readSavedMuscleTargets(exercise.musclesSource)),
     ]
     return row.map(safeCell)
   })

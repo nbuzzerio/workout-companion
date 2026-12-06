@@ -1,14 +1,17 @@
-import { sheetsHeaders, sheetsSetSeparator, sheetsWeekMarker, unescapeSheetsExportCell } from './sheets-export'
-import { assertDate, formatCompactSet, performanceSchema, type Performance } from './workouts'
+import { formatMuscleTargets, parseMuscleTargets } from './muscle-targets'
+import { sheetsHeaders, sheetsLegacyHeaders, sheetsSetSeparator, sheetsWeekMarker, unescapeSheetsExportCell } from './sheets-export'
+import { weekdays } from './weekly-planning'
+import { assertDate, formatCompactSet, performanceSchema, type Exercise, type Performance } from './workouts'
 
 export interface SheetsExercise {
   name: string
   targets: Performance[]
   coachNotes?: string
+  musclesSource?: string
 }
 
 export interface SheetsWorkout {
-  date: string
+  date?: string
   day: string
   exercises: (SheetsExercise & { actuals: Performance[] })[]
 }
@@ -127,22 +130,31 @@ function readPrescriptions(cell: string, actual = false): Performance[] {
   })
 }
 
+const sheetLayouts = [sheetsHeaders, sheetsLegacyHeaders].flatMap(headers => [
+  { hasDate: true, headers },
+  { hasDate: false, headers: headers.filter(header => header !== 'Date') },
+])
+
+function isWeekday(value: string) {
+  const day = value.trim().toLowerCase()
+  return weekdays.some(weekday => day === weekday.toLowerCase() || day === weekday.slice(0, 3).toLowerCase())
+}
+
 /** Parse one copied workout for preview. Throws on invalid selections. */
 export function parseSheetsWorkout(tsv: string): SheetsWorkout {
   let firstRow = true
+  let layout: typeof sheetLayouts[number] | undefined
   let workout: SheetsWorkout | undefined
   let firstExerciseLine = 0
+  let firstDateLine = 0
 
   for (const { line, cells } of readRows(tsv.replace(/^\uFEFF/u, ''))) {
     if (cells.every(cell => !cell.trim())) continue
 
-    if (cells.length !== sheetsHeaders.length) {
-      throw new Error(`Line ${line} has ${cells.length} columns. Copy all ${sheetsHeaders.length} columns from the CURRENT WEEK marker through Coach Notes, including blank cells.`)
-    }
-
-    const [marker, date, day, exercise, target, actual, , , , notes] = cells
+    const [marker] = cells
     if (marker === sheetsHeaders[0]) {
-      if (!firstRow || !sheetsHeaders.every((header, index) => cells[index] === header)) {
+      layout = sheetLayouts.find(({ headers }) => headers.length === cells.length && headers.every((header, index) => header === cells[index]))
+      if (!firstRow || !layout) {
         throw new Error(`Line ${line} has an unexpected header. Use the Workout Companion export headers once, above the workout rows.`)
       }
       firstRow = false
@@ -150,19 +162,43 @@ export function parseSheetsWorkout(tsv: string): SheetsWorkout {
     }
     firstRow = false
 
+    // With no header, a weekday immediately after the marker identifies a selection without Date.
+    // Give the legacy layout precedence when both cells look like weekdays.
+    const withoutDate = (cells.length === sheetsLegacyHeaders.length - 1 && isWeekday(cells[1]))
+      || (cells.length === sheetsLegacyHeaders.length && isWeekday(cells[1]) && !isWeekday(cells[2]))
+    const hasDate = layout?.hasDate ?? !withoutDate
+    const requiredLength = sheetsLegacyHeaders.length - Number(!hasDate)
+    const maxLength = layout?.headers.length ?? requiredLength + 1
+    if (cells.length < requiredLength || cells.length > maxLength) {
+      throw new Error(`Line ${line} has ${cells.length} columns. Copy from CURRENT WEEK through Coach Notes, including blank cells. Date and the final Muscle Targets column are optional. Include headers if you removed Date.`)
+    }
     if (marker !== sheetsWeekMarker) throw new Error(`Line ${line} must start with the CURRENT WEEK marker. Include the first column when copying.`)
-    try { assertDate(date) }
-    catch { throw new Error(`Line ${line} needs a valid Date in YYYY-MM-DD format.`) }
+    const date = hasDate ? cells[1].trim() : ''
+    const [day, exercise, target, actual, , , , notes, muscleCell = ''] = cells.slice(hasDate ? 2 : 1)
+    if (date) {
+      try { assertDate(date) }
+      catch { throw new Error(`Line ${line} needs a valid Date in YYYY-MM-DD format or a blank Date cell.`) }
+    }
     if (!day.trim()) throw new Error(`Line ${line} is missing a Day. Fill in the scheduled day for this exercise.`)
     const name = unescapeSheetsExportCell(exercise)
     if (!name.trim()) throw new Error(`Line ${line} is missing an Exercise name. Fill it in or exclude the row.`)
 
     if (!workout) {
-      workout = { date, day, exercises: [] }
+      workout = { day, exercises: [] }
       firstExerciseLine = line
-    } else if (date !== workout.date || day !== workout.day) {
-      throw new Error(`Lines ${firstExerciseLine} and ${line} have different workout days (${workout.date} ${workout.day} and ${date} ${day}). Copy rows for one Date and Day at a time.`)
     }
+    if (day !== workout.day) throw new Error(`Lines ${firstExerciseLine} and ${line} have different Day values (${workout.day} and ${day}). Copy rows for one workout day at a time.`)
+    if (date) {
+      if (workout.date && date !== workout.date) {
+        throw new Error(`Lines ${firstDateLine} and ${line} have different Date values (${workout.date} and ${date}). Copy rows for one workout date at a time.`)
+      }
+      if (!workout.date) firstDateLine = line
+      workout.date = date
+    }
+
+    let musclesSource: string
+    try { musclesSource = formatMuscleTargets(parseMuscleTargets(muscleCell)) }
+    catch (error) { throw new Error(`Line ${line}, Muscle Targets for "${name}". ${(error as Error).message}`, { cause: error }) }
 
     const coachNotes = unescapeSheetsExportCell(notes)
     workout.exercises.push({
@@ -170,9 +206,26 @@ export function parseSheetsWorkout(tsv: string): SheetsWorkout {
       targets: readPrescriptions(target),
       actuals: readPrescriptions(actual, true),
       ...(coachNotes.trim() && { coachNotes }),
+      ...(musclesSource && { musclesSource }),
     })
   }
 
   if (!workout) throw new Error('No exercises found. Copy at least one workout row from Google Sheets.')
   return workout
+}
+
+/** Match duplicate exercise names by occurrence so each row keeps its own targets. */
+export function carrySavedMuscleTargets(workout: SheetsWorkout, existing: readonly Pick<Exercise, 'name' | 'musclesSource'>[]): SheetsWorkout {
+  const byName = new Map<string, (string | undefined)[]>()
+  const nameKey = (name: string) => name.trim().replace(/\s+/gu, ' ').toLowerCase()
+  for (const { name, musclesSource } of existing) {
+    const key = nameKey(name)
+    const sources = byName.get(key) ?? []
+    sources.push(musclesSource)
+    byName.set(key, sources)
+  }
+  return { ...workout, exercises: workout.exercises.map(exercise => {
+    const saved = byName.get(nameKey(exercise.name))?.shift()
+    return exercise.musclesSource === undefined && saved !== undefined ? { ...exercise, musclesSource: saved } : exercise
+  }) }
 }

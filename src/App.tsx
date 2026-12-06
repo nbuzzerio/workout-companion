@@ -30,7 +30,7 @@ const journalPersonKey = 'workout-journal-person'
 const weekOrder = [1, 2, 3, 4, 5, 6, 0] as const
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
-type ImportDestination = { date: string; weekday: Plan['weekday']; previous?: Plan }
+type ImportDestination = { date: string; weekday: Plan['weekday']; previous?: Plan; source?: Plan }
 type Editor = { kind: 'plan'; plan: Plan } | { kind: 'schedule'; plan: Plan; template?: Plan } | { kind: 'results'; session: Session }
   | ({ kind: 'journal' } & JournalContext)
   | ({ kind: 'sheets' } & ImportDestination) | { kind: 'import'; plan: Plan; previous?: Plan } | { kind: 'reuse'; initialDate: string }
@@ -328,9 +328,10 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
       workoutDate: date,
       weekday,
       demo: false,
-      exercises: exercises.map(({ name, targets, coachNotes }) => ({
+      exercises: exercises.map(({ name, targets, coachNotes, musclesSource }) => ({
         id: crypto.randomUUID(), name, sets: targets.filter(isStandardPerformance), prescription: targets,
         ...(coachNotes && { coachNotes }),
+        ...(musclesSource !== undefined && { musclesSource }),
       })),
     }
     setEditor({ kind: 'import', plan, previous })
@@ -463,6 +464,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
       <section className={!editor && !showSession && datePlan ? 'dated-plan' : undefined}
         aria-label={editor?.kind === 'sheets' ? 'Google Sheets import' : editor ? 'Workout editor' : showSession ? 'Current session' : 'Workout plan'}>
         {editor?.kind === 'sheets' ? <GoogleSheetsImport date={editor.date} weekday={weekdays[editor.weekday]} replacing={Boolean(editor.previous)}
+          existingExercises={editor.source?.exercises ?? []}
           onChange={editorActions.onChange} onCancel={editorActions.onCancel} onReview={workout => reviewImport(editor, workout)} />
           : editor?.kind === 'reuse' ? <WeekReusePreview initialDate={editor.initialDate} plans={plans} sessions={records}
             busy={busy} error={error} onCancel={closeEditor} onChange={() => setError('')} onConfirm={confirmWeekReuse} />
@@ -537,7 +539,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
               aria-describedby={importBlocked ? 'import-blocked' : undefined} onClick={() => {
                 try {
                   assertDate(date)
-                  openEditor({ kind: 'sheets', date, weekday, previous: datePlan })
+                  openEditor({ kind: 'sheets', date, weekday, previous: datePlan, source: plan })
                 } catch (error) { setError((error as Error).message) }
               }}>Import from Google Sheets</button>
           </div>
@@ -574,7 +576,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
     </div>
     {showSession && sessionDays}
     {!showSession && !editor && <footer className="save-status">{status}{error && <p role="alert">{error}</p>}</footer>}
-    {!showSession && !editor && <MuscleHeatmap />}
+    {!showSession && !editor && <MuscleHeatmap key={plan?.id} exercises={plan?.exercises} />}
   </main>
 }
 export default App
