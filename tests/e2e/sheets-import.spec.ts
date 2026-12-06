@@ -3,6 +3,106 @@ import { readFileSync } from 'node:fs'
 import { appConfig } from '../../config/app.ts'
 import { confirmAction } from '../support/confirmation.ts'
 
+for (const layout of [
+  { name: 'desktop light', width: 1280, height: 900, scheme: 'light', surface: 'rgb(255, 255, 255)' },
+  { name: 'mobile dark', width: 320, height: 640, scheme: 'dark', surface: 'rgb(29, 43, 36)' },
+] as const) {
+  test(`opens and copies from the import reference on ${layout.name}`, async ({ page, context }, testInfo) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await page.setViewportSize({ width: layout.width, height: layout.height })
+    await page.emulateMedia({ colorScheme: layout.scheme })
+    await page.goto(appConfig.basePath)
+    const openImport = page.getByRole('button', { name: 'Import from Google Sheets' })
+    await expect(openImport).toBeEnabled()
+    await page.getByLabel('Workout date').fill('2026-12-07')
+    await openImport.click()
+
+    const paste = page.getByLabel('Paste Google Sheets cells')
+    const help = page.getByRole('button', { name: 'Workout import reference' })
+    const cancel = page.getByRole('button', { name: 'Cancel', exact: true })
+    const preview = page.getByRole('button', { name: 'Preview import' })
+    await expect(paste).toBeEmpty()
+    await expect(help).toBeEnabled()
+    const [cancelBox, previewBox, helpBox] = await Promise.all([cancel.boundingBox(), preview.boundingBox(), help.boundingBox()])
+    expect(cancelBox!.x).toBeLessThan(previewBox!.x)
+    expect(helpBox!.x).toBeGreaterThanOrEqual(previewBox!.x + previewBox!.width)
+    expect(helpBox!.y).toBe(previewBox!.y)
+    expect(helpBox!.width).toBe(44)
+
+    await help.press('Enter')
+    const dialog = page.getByRole('dialog', { name: 'Workout Import Reference' })
+    const content = dialog.getByRole('region', { name: 'Reference content' })
+    await expect(dialog.getByRole('heading', { name: 'Workout Import Reference' })).toBeFocused()
+    await expect(dialog).toHaveCSS('background-color', layout.surface)
+    expect(await dialog.evaluate(element => element.matches(':modal'))).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    expect(await content.evaluate(element => element.scrollHeight > element.clientHeight && element.scrollWidth === element.clientWidth)).toBe(true)
+    await testInfo.attach('Import reference', { body: await page.screenshot(), contentType: 'image/png' })
+    await page.keyboard.press('Tab')
+    await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(content).toBeFocused()
+    await page.keyboard.press('PageDown')
+    await expect.poll(() => content.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(help).toBeFocused()
+
+    const original = ['CURRENT WEEK', '', 'Mon', 'Squat', '40 lbx8', '', '', '', '', ''].join('\t')
+    await paste.fill(original)
+    await help.click()
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText().then(value => value.replaceAll('\r\n', '\n')))
+    await dialog.getByRole('button', { name: 'Copy Import Specification' }).click()
+    await expect(dialog.getByRole('status')).toHaveText('Import specification copied.')
+    const specification = await clipboard()
+    expect(specification).toMatch(/^Workout Import Reference\n/u)
+    for (const section of ['Columns in order', 'Set and repetition syntax', 'Muscle identifiers', 'Intensity and diagram color', 'Copyable TSV examples']) {
+      expect(specification).toContain(`\n${section}\n`)
+    }
+    const examples = dialog.getByRole('region', { name: / TSV$/u })
+    await expect(examples).toHaveCount(5)
+    for (const example of await examples.all()) {
+      const title = (await example.getAttribute('aria-label'))!.replace(/ TSV$/u, '')
+      const tsv = await example.textContent()
+      expect(specification).toContain(tsv!)
+      await dialog.getByRole('button', { name: `Copy TSV: ${title}` }).click()
+      await expect(dialog.getByRole('status')).toHaveText(`${title} copied.`)
+      expect(await clipboard()).toBe(tsv)
+    }
+    const sample = await dialog.getByRole('region', { name: 'Multiple muscle targets TSV' }).textContent()
+    await dialog.getByRole('button', { name: 'Close' }).click()
+    await expect(help).toBeFocused()
+    await expect(paste).toHaveValue(original)
+    await paste.press('ControlOrMeta+A')
+    await paste.press('ControlOrMeta+V')
+    await expect(paste).toHaveValue(sample!)
+    await preview.click()
+    const importPreview = page.getByRole('region', { name: 'Exercises and targets' })
+    await expect(importPreview.getByText(/2026-12-07/u).first()).toBeVisible()
+    await expect(importPreview.getByText('Muscle targets: chest:high, shoulders:none, arms:low')).toBeVisible()
+  })
+}
+
+test('offers exact manual copy text when clipboard access fails', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator.clipboard, 'writeText', { value: () => Promise.reject(new Error('Clipboard denied')) })
+  })
+  await page.goto(appConfig.basePath)
+  await page.getByRole('button', { name: 'Import from Google Sheets' }).click()
+  await page.getByRole('button', { name: 'Workout import reference' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Workout Import Reference' })
+  const tsv = await dialog.getByRole('region', { name: 'Bodyweight with Date blank TSV' }).textContent()
+  await dialog.getByRole('button', { name: 'Copy TSV: Bodyweight with Date blank' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('Could not copy to the clipboard')
+  const manualCopy = dialog.getByLabel('Text to copy manually')
+  await expect(manualCopy).toHaveValue(tsv!)
+  await expect(manualCopy).toBeFocused()
+  expect(await manualCopy.evaluate((element: HTMLTextAreaElement) => element.value.slice(element.selectionStart, element.selectionEnd))).toBe(tsv)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(page.getByLabel('Paste Google Sheets cells')).toBeEmpty()
+})
+
 test('round-trips a completed workout on a narrow mobile screen', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await page.setViewportSize({ width: 320, height: 640 })

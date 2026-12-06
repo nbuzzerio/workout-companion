@@ -1,0 +1,71 @@
+.import-reference {
+  width: min(760px, calc(100% - 24px));
+  max-height: min(800px, calc(100dvh - 24px));
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--control-border);
+  border-radius: 14px;
+  color: var(--text);
+  background: var(--surface);
+}
+
+.import-reference[open] { display: flex; flex-direction: column; }
+.import-reference::backdrop { color-scheme: inherit; background: var(--dialog-backdrop); }
+.import-reference-header, .import-reference-footer { padding: 12px clamp(10px, 4vw, 24px); }
+.import-reference-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  border-bottom: 1px solid var(--border);
+}
+.import-reference-header h2 { margin: 0; font-size: clamp(1.1rem, 4vw, 1.45rem); overflow-wrap: anywhere; }
+.import-reference-content {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px clamp(10px, 4vw, 24px);
+  overflow-wrap: anywhere;
+}
+.import-reference-content:focus-visible { outline-offset: -4px; }
+.import-reference-content section + section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.import-reference-content p, .import-reference-content dl { margin: 6px 0 12px; }
+.import-reference-content dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 10rem) minmax(0, 1fr);
+  gap: 2px 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--subtle-divider);
+}
+.import-reference-content dl > div:last-child { border-bottom: 0; }
+.import-reference-content dt { font-weight: 650; }
+.import-reference-content dd { margin: 0; }
+.import-reference-example { margin-top: 12px; padding: 12px; border-radius: 8px; background: var(--panel); }
+.import-reference-example h4 { margin: 0; }
+.import-reference-example pre {
+  overflow: auto;
+  margin: 8px 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  tab-size: 4;
+}
+.import-reference-footer { border-top: 1px solid var(--border); }
+.import-reference-footer .actions { align-items: center; }
+.import-reference-footer [role="status"] { color: var(--secondary-text); font-size: .875rem; }
+.import-reference-footer [role="status"]:empty { position: absolute; }
+.import-reference-footer [role="alert"] { margin: 6px 0; }
+.import-reference-footer textarea {
+  display: block;
+  width: 100%;
+  padding: 6px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--control-bg);
+}
+
+@media (max-width: 480px) {
+  .import-reference-content dl > div { grid-template-columns: minmax(0, 1fr); }
+}

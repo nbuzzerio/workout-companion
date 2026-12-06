@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ExerciseFeedbackSummary } from './ExerciseFeedback'
+import { SheetsImportReference } from './SheetsImportReference'
 import { carrySavedMuscleTargets, parseSheetsWorkout, type SheetsExercise, type SheetsWorkout } from './sheets-import'
 import { formatMuscleTargets, readSavedMuscleTargets } from './muscle-targets'
 import { muscleIntensityLevels } from './muscle-diagram'
@@ -21,8 +22,10 @@ export function GoogleSheetsImport({ date, weekday, replacing, existingExercises
   const [error, setError] = useState('')
   const [source, setSource] = useState<'targets' | 'actuals'>('targets')
   const [carryNotes, setCarryNotes] = useState(false)
+  const [referenceOpen, setReferenceOpen] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
   const previewHeading = useRef<HTMLHeadingElement>(null)
+  const referenceButton = useRef<HTMLButtonElement>(null)
   useEffect(() => { heading.current?.focus() }, [])
   useEffect(() => { if (preview) previewHeading.current?.focus() }, [preview])
   const day = weekday.slice(0, 3)
@@ -33,7 +36,7 @@ export function GoogleSheetsImport({ date, weekday, replacing, existingExercises
   }))
   const tooManySets = exercises?.find(exercise => exercise.targets.length > 100)
 
-  return <form className="sheets-import" onSubmit={event => {
+  return <><form className="sheets-import" onSubmit={event => {
     event.preventDefault()
     try {
       const workout = parseSheetsWorkout(text)
@@ -60,9 +63,13 @@ export function GoogleSheetsImport({ date, weekday, replacing, existingExercises
         onChange()
       }} /></label>
     {error && <p role="alert">{error}</p>}
-    <div className="actions editor-actions">
+    <div className="actions editor-actions import-paste-actions">
       <button type="button" onClick={onCancel}>Cancel</button>
       <button type="submit" className="primary">Preview import</button>
+      <button ref={referenceButton} type="button" className="import-reference-button" aria-label="Workout import reference"
+        aria-haspopup="dialog" title="Workout import reference" onClick={() => setReferenceOpen(true)}>
+        <span aria-hidden="true">i</span>
+      </button>
     </div>
     {preview && exercises && <section className="import-preview" aria-labelledby="import-preview-heading">
       <h3 id="import-preview-heading" ref={previewHeading} tabIndex={-1}>Exercises and targets</h3>
@@ -100,4 +107,9 @@ export function GoogleSheetsImport({ date, weekday, replacing, existingExercises
         onClick={() => onReview(exercises)}>Review and edit exercises</button></div>
     </section>}
   </form>
+    {referenceOpen && <SheetsImportReference onDismiss={() => {
+      setReferenceOpen(false)
+      referenceButton.current?.focus()
+    }} />}
+  </>
 }

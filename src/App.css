@@ -243,6 +243,14 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
   padding: clamp(12px, 3vw, 22px); overflow-wrap: anywhere;
 }
 .sheets-import textarea { min-height: 110px; }
+.import-paste-actions { flex-wrap: nowrap; }
+.sheets-import .actions > .import-reference-button {
+  display: grid; place-items: center; flex: 0 0 44px; padding: 0;
+}
+.import-reference-button span {
+  display: grid; place-items: center; width: 19px; height: 19px;
+  border: 1.5px solid; border-radius: 50%; font: 700 .8rem/1 system-ui, sans-serif;
+}
 .import-dates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 8px; }
 .import-dates div, .import-notice { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--inset); }
 .import-dates dt { font-size: .78rem; }
