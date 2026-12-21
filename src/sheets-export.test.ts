@@ -1,7 +1,9 @@
 import { expect, test } from 'vitest'
+import fixture from '../tests/fixtures/training-reports.json'
 import { recordFeedback, recordSet, skipSets, startGuidedWorkout } from './guided-workout'
 import { sheetsHeaders, sheetsRows, sheetsTsv } from './sheets-export'
-import { createSession, demoPlan, type Plan } from './workouts'
+import { sessionSchema } from './sync'
+import { createSession, demoPlan, type Plan, type Session } from './workouts'
 
 test('exports exact TSV in workout order with original targets, recorded sets, skips and feedback', () => {
   const plan: Plan = {
@@ -66,6 +68,23 @@ test('keeps legacy actuals and uses a historical prescription only when present'
   const rows = sheetsRows(session, 'Thu')
   expect(rows[0]).toEqual(['CURRENT WEEK', '2024-02-29', 'Thu', 'DB Deadlift', '', '0 lb×0', '', '', '', '', ''])
   expect(rows[1].slice(4, 6)).toEqual(['P9×12 per side', 'P10×10'])
+})
+
+test('exports the saved prescription and confirmed results after a legacy session is resumed', () => {
+  const session = createSession({ ...demoPlan, exercises: [{
+    id: 'row', name: 'Legacy Row', sets: [{ kind: 'weight', pounds: 20, reps: 6 }, { kind: 'weight', pounds: 25, reps: 5 }],
+    prescription: [{ kind: 'bodyweight', reps: 8 }],
+  }] }, '2027-01-03')
+  const resumed = recordSet({ ...session, revision: 1 }, session.exercises[0].sets[0], true)
+  expect(sheetsRows(resumed, 'Mon')[0].slice(4, 6)).toEqual(['Bodyweight×8', '20 lb×6'])
+})
+
+test('exports only the explicitly confirmed actual from the finished legacy baseline workout', () => {
+  const session = sessionSchema.parse(fixture.sessions.find(session => session.id === 'legacy-baseline-partial')) as Session
+  const second = session.exercises[0].sets[1]
+  const finished: Session = { ...recordSet(session, second, true), status: 'completed' }
+  expect(sheetsRows(finished, 'Mon')[0].slice(4, 6)).toEqual(['', '25 lb×5'])
+  expect(sheetsRows({ ...session, status: 'completed' }, 'Mon')[0].slice(4, 6)).toEqual(['', ''])
 })
 
 test('flattens embedded tabs and line breaks in every free text column and neutralizes formula prefixes', () => {

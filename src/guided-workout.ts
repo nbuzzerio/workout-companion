@@ -1,29 +1,51 @@
 import { createSession, isStandardPerformance, performanceSchema, plannedSets, type ExerciseFeedback, type Guidance, type Performance, type Plan, type Session } from './workouts.ts'
+import { same } from './sync.ts'
 
 export function startGuidedWorkout(plan: Plan, date: string): Session {
   const session = createSession(plan, date)
   const sets = session.exercises.map(exercise => plannedSets(exercise).map(target => ({ target })))
   for (const exercise of session.exercises) delete exercise.prescription
-  return applyGuide({ ...session, planWeekday: plan.weekday, ...(plan.workoutDate && { actualsStartEmpty: true }) }, { cursor: 0, sets })
+  return applyGuide({ ...session, planWeekday: plan.weekday, ...(plan.workoutDate && { actualsStartEmpty: true }) }, {
+    cursor: 0, source: 'plan', sets,
+  })
 }
 
 export function recoverLegacyDraft(session: Session) {
   if (session.guidance || session.revision > 0 || session.status !== 'active') return session
   // An unsaved legacy snapshot has editable defaults but no recorded-set
   // markers. Keep those values as prefills and require each set to be logged.
-  const sets = session.exercises.map(exercise => exercise.sets.map(target => ({ target })))
+  const sets = session.exercises.map(exercise => exercise.sets.map(target => ({ target, prefillSource: 'draft' as const })))
   return applyGuide(session, { cursor: 0, sets })
 }
 
-// Older records have only one snapshot. Keep their actual values and use them
-// as the starting target when continuing a legacy session.
+// A legacy snapshot supplies editor prefills. Only a completed legacy session
+// establishes that its saved sets were recorded.
 export function getGuide(session: Session): Guidance {
-  return session.guidance ?? {
-    cursor: session.status === 'completed' ? session.exercises.reduce((sum, exercise) => sum + exercise.sets.length, 0) : 0,
-    sets: session.exercises.map(exercise => exercise.sets.map(actual => ({
-      target: actual, outcome: { status: 'recorded', actual },
+  const completed = session.status === 'completed'
+  return session.guidance ? legacyPrefills(session, session.guidance) : {
+    cursor: completed ? session.exercises.reduce((sum, exercise) => sum + exercise.sets.length, 0) : 0,
+    sets: session.exercises.map(exercise => exercise.sets.map(value => ({
+      target: value, prefillSource: 'saved-set',
+      ...(completed && { outcome: { status: 'recorded' as const, actual: value } }),
     }))),
   }
+}
+
+function legacyPrefills(session: Session, guide: Guidance): Guidance {
+  const steps = guide.sets.flat()
+  if (guide.source || session.actualsStartEmpty || !steps.length
+    || steps.some(step => step.prefillSource || !isStandardPerformance(step.target))) return guide
+
+  // Old saved-session resumes populated every slot with a copied outcome.
+  // Old draft recovery left untouched outcomes empty and never set a weekday.
+  const copied = steps.every(step => step.outcome)
+  // Keep the origin when recording or skipping the last open slot removes that evidence.
+  if (!copied && session.planWeekday !== undefined) return { ...guide, source: 'plan' }
+  return { ...guide, sets: guide.sets.map(sets => sets.map(step => ({
+    ...step,
+    prefillSource: !copied ? 'draft' : step.outcome?.status === 'recorded' && same(step.target, step.outcome.actual)
+      ? 'copied' : 'saved-set',
+  }))) }
 }
 
 export function guideSteps(guide: Guidance) {
@@ -31,13 +53,13 @@ export function guideSteps(guide: Guidance) {
 }
 
 export function setActual(step: Guidance['sets'][number][number]) {
-  return step.outcome?.status === 'recorded' ? step.outcome.actual : undefined
+  return step.prefillSource !== 'copied' && step.outcome?.status === 'recorded' ? step.outcome.actual : undefined
 }
 
 function applyGuide(session: Session, guidance: Guidance): Session {
   if (session.status === 'completed') throw new Error('Completed history is read-only.')
   // Project only recorded, server-compatible measurements into the version 1
-  // sets field. The guided slots keep the full targets, actuals and skips.
+  // sets field. The guided slots keep targets, legacy prefills, actuals and skips.
   const exercises = session.exercises.map((exercise, index) => ({
     ...exercise,
     sets: recordedStandardSets(guidance.sets[index]),
@@ -62,6 +84,7 @@ export type ResultCorrection = { exerciseIndex: number } & (
 export function correctCompletedResults(session: Session, corrections: ResultCorrection[]): Session {
   if (session.status !== 'completed') throw new Error('Resume the active workout to edit its results.')
   const corrected = structuredClone(session)
+  let guide: Guidance | undefined
   for (const correction of corrections) {
     const { exerciseIndex } = correction
     const exercise = corrected.exercises[exerciseIndex]
@@ -69,16 +92,19 @@ export function correctCompletedResults(session: Session, corrections: ResultCor
     if ('feedback' in correction) {
       exercise.feedback = correction.feedback
     } else if (corrected.guidance) {
-      const sets = corrected.guidance.sets[exerciseIndex]
+      // Retain the original classification before a correction can match its prefill.
+      guide ??= getGuide(corrected)
+      const sets = guide.sets[exerciseIndex]
       const set = sets[correction.setIndex]
-      if (set?.outcome?.status !== 'recorded') throw new Error('Recorded set not found.')
-      set.outcome = { ...set.outcome, actual: correction.actual }
+      if (!set || !setActual(set)) throw new Error('Recorded set not found.')
+      set.outcome = { status: 'recorded', actual: correction.actual }
       exercise.sets = recordedStandardSets(sets)
     } else {
       if (!exercise.sets[correction.setIndex] || !isStandardPerformance(correction.actual)) throw new Error('Recorded set not found.')
       exercise.sets[correction.setIndex] = correction.actual
     }
   }
+  if (guide) corrected.guidance = guide
   return corrected
 }
 
@@ -97,7 +123,9 @@ export function recordSet(session: Session, actual: Performance, advance: boolea
   const guide = structuredClone(getGuide(session))
   const step = guideSteps(guide)[guide.cursor]
   if (!step) throw new Error('Set not found.')
-  guide.sets[step.exerciseIndex][step.setIndex].outcome = { status: 'recorded', actual }
+  const set = guide.sets[step.exerciseIndex][step.setIndex]
+  if (set.prefillSource === 'copied') set.prefillSource = 'saved-set'
+  set.outcome = { status: 'recorded', actual }
   if (advance) guide.cursor++
   return applyGuide(session, guide)
 }
@@ -110,10 +138,17 @@ export function skipSets(session: Session, scope: 'set' | 'exercise', explanatio
   const outcome = { status: 'skipped' as const, ...(reason ? { reason } : {}) }
   const exercise = guide.sets[step.exerciseIndex]
   if (scope === 'set') {
-    exercise[step.setIndex].outcome = outcome
+    const set = exercise[step.setIndex]
+    if (set.prefillSource === 'copied') set.prefillSource = 'saved-set'
+    set.outcome = outcome
     guide.cursor++
   } else {
-    for (const set of exercise) if (!set.outcome) set.outcome = outcome
+    for (const set of exercise) {
+      if (!set.outcome || set.prefillSource === 'copied') {
+        if (set.prefillSource === 'copied') set.prefillSource = 'saved-set'
+        set.outcome = outcome
+      }
+    }
     guide.cursor += exercise.length - step.setIndex
   }
   return applyGuide(session, guide)

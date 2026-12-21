@@ -54,11 +54,12 @@ export function GuidedWorkout({ draft, day, history, busy, error, journal, onCha
       {journal}
       {session.exercises.map((exercise, index) => (!completed || guide.sets[index].length > 0 || exercise.feedback) && <section className="summary-exercise" key={index}>
         <h3>{exercise.name}</h3>
-        <ol>{guide.sets[index].map(({ target, outcome }, setIndex) => <li key={setIndex}>
+        <ol>{guide.sets[index].map(({ target, outcome, prefillSource }, setIndex) => <li key={setIndex}>
           <span className="summary-set">Set {setIndex + 1}</span>
-          <div>{outcome?.status === 'recorded' ? formatSet(outcome.actual)
-            : <>Skipped{outcome?.reason && <span className="skip-reason">{outcome.reason}</span>}</>}
-            {session.guidance && <small>Planned {formatSet(target)}</small>}
+          <div>{prefillSource === 'copied' || !outcome ? `Completion unverified · ${formatSet(target)}`
+            : outcome.status === 'recorded' ? formatSet(outcome.actual)
+            : <>Skipped{outcome.reason && <span className="skip-reason">{outcome.reason}</span>}</>}
+            {session.guidance && !prefillSource && <small>Planned {formatSet(target)}</small>}
           </div>
         </li>)}</ol>
         {completed ? <ExerciseFeedbackSummary feedback={exercise.feedback} /> : <details className="feedback-details">
@@ -91,11 +92,11 @@ export function GuidedWorkout({ draft, day, history, busy, error, journal, onCha
     <div className="guide-progress">
       <span>{session.demo ? 'Demo workout' : 'Workout'} · {session.date}</span>
       <div className="guide-progress-labels"><strong>Exercise {exerciseNumber} of {nonempty}</strong><strong>Set {step.setIndex + 1} of {exerciseSets.length}</strong></div>
-      <progress aria-label="Sets recorded or skipped" value={steps.filter(item => item.outcome).length} max={steps.length} />
+      <progress aria-label="Sets recorded or skipped" value={steps.filter(item => setActual(item) || item.outcome?.status === 'skipped').length} max={steps.length} />
     </div>
     <h2 id="guided-exercise" ref={heading} tabIndex={-1}>{exercise.name}</h2>
     <dl className="set-target">
-      <div><dt>Planned target</dt><dd>{formatSet(step.target)}</dd></div>
+      <div><dt>{step.prefillSource ? 'Set prefill' : 'Planned target'}</dt><dd>{formatSet(step.target)}</dd></div>
     </dl>
     <ExerciseProgression key={step.exerciseIndex} history={history} exercises={session.exercises}
       exerciseIndex={step.exerciseIndex} setIndex={step.setIndex} />

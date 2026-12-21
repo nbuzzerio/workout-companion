@@ -20,6 +20,31 @@ small { display: block; font-size: .68rem; font-weight: 450; margin-top: 4px; }
 .weekly-heading h2, .weekly-heading p { margin: 0; }
 .weekly-heading p { color: var(--muted); font-size: .9rem; }
 .weekly-heading button { font-size: .85rem; }
+.report-triggers { margin-top: 12px; }
+.report-triggers button { font-size: .85rem; }
+.report-dialog {
+  width: min(740px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto;
+  padding: clamp(14px, 4vw, 24px); border: 1px solid var(--control-border); border-radius: 14px;
+  color: var(--text); background: var(--surface); overflow-wrap: anywhere;
+}
+.report-dialog::backdrop { color-scheme: inherit; background: var(--dialog-backdrop); }
+.report-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin-bottom: 12px; }
+.report-heading h2 { font-size: 1.2rem; margin: 0; }
+.report-actions { align-items: start; }
+.report-actions [role="status"]:not(:empty) { margin-top: 5px; color: var(--status-text); font-size: .85rem; }
+.report-fallback textarea {
+  display: block; width: 100%; margin-top: 5px; resize: vertical; padding: 8px 10px;
+  border: 1px solid var(--control-border); border-radius: 8px;
+  background: var(--control-bg); color: var(--text); font: 1rem monospace;
+}
+.report-preview { margin-top: 16px; border-top: 1px solid var(--divider); padding-top: 16px; line-height: 1.55; }
+.report-preview h3 { font-size: 1.3rem; }
+.report-preview h4 { margin: 20px 0 8px; font-size: 1.1rem; }
+.report-preview h5 { margin: 12px 0 4px; font-size: 1rem; }
+.report-preview h6 { margin: 8px 0 4px; font-size: .92rem; }
+.report-preview :is(p, li) { white-space: pre-wrap; }
+.report-preview p { margin: 4px 0; }
+.report-preview ul { margin: 4px 0 10px; padding-inline-start: 22px; }
 .week-calendar { margin: 12px 0 0; align-items: stretch; }
 .week-calendar button { display: flex; flex-direction: column; gap: 8px; text-align: left; padding: 10px 8px; }
 .calendar-date, .calendar-entry { display: block; width: 100%; }

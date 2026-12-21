@@ -457,6 +457,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
     {!showSession && !importing && editor?.kind !== 'reuse' && (session?.demo ?? plan?.demo) && <aside className="demo"><strong>DEMO workspace</strong><span>Practice sessions use sample data. To practice on another date, set Workout weekday to Monday.</span></aside>}
     {!editor && !draft && <WeeklyPlanner week={selectedWeek} selectedDate={date} today={currentDate}
       selectedWorkout={plan && { plan, status: planStatus }}
+      journalPerson={journalPerson} openDatabase={store.open}
       disabled={busy || loading} onSelect={date => selectWorkout({ date })}
       onReuse={() => openEditor({ kind: 'reuse', initialDate: weekAnchor })} />}
     {!showSession && !editor && draft && sessionDays}

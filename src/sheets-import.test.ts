@@ -57,7 +57,9 @@ test.each([false, true])('imports exported exercise order and targets with heade
 
   const fresh = startGuidedWorkout(workoutPlan(result.exercises), date)
   validateSession(fresh)
-  expect(fresh.guidance).toEqual({ cursor: 0, sets: exercises.map(exercise => exercise.targets.map(target => ({ target }))) })
+  expect(fresh.guidance).toEqual({
+    cursor: 0, source: 'plan', sets: exercises.map(exercise => exercise.targets.map(target => ({ target }))),
+  })
   expect(fresh.exercises.every(exercise => exercise.sets.length === 0 && exercise.feedback === undefined)).toBe(true)
   expect(sheetsRows(fresh, day).every(row => row.slice(5).every(cell => cell === ''))).toBe(true)
 })

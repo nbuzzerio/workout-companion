@@ -159,7 +159,7 @@ test.each([false, true])('Actual values start a fresh draft with carry notes=%s 
   expect(session.exercises.map(exercise => exercise.feedback)).toEqual([
     carryNotes ? { coachNotes: 'Slow down' } : undefined, undefined, undefined,
   ])
-  expect(session.guidance).toEqual({ cursor: 0, sets: [
+  expect(session.guidance).toEqual({ cursor: 0, source: 'plan', sets: [
     [{ target: actual }], [{ target: { kind: 'hold', seconds: 44 } }], [],
   ] })
   expect(await store.list()).toEqual([completed])

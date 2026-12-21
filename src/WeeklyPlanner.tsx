@@ -1,4 +1,5 @@
 import { weekdays, dayFor, formatWeekRange, matchesWorkout, moveDate, type WeekDay } from './weekly-planning'
+import { TrainingReportExport } from './TrainingReportExport'
 
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
 
@@ -8,11 +9,13 @@ interface Props {
   selectedWorkout?: WeekDay['workouts'][number]
   today: string
   disabled: boolean
+  journalPerson: string
+  openDatabase: () => Promise<IDBDatabase>
   onSelect: (date: string) => void
   onReuse: () => void
 }
 
-export function WeeklyPlanner({ week, selectedDate, selectedWorkout, today, disabled, onSelect, onReuse }: Props) {
+export function WeeklyPlanner({ week, selectedDate, selectedWorkout, today, disabled, journalPerson, openDatabase, onSelect, onReuse }: Props) {
   const first = week[0].date
   const last = week[week.length - 1].date
   const previous = moveDate(first, -1) && (moveDate(selectedDate, -7) ?? moveDate(first, -1))
@@ -30,6 +33,8 @@ export function WeeklyPlanner({ week, selectedDate, selectedWorkout, today, disa
         <button type="button" disabled={disabled} aria-describedby="weekly-plan-range" onClick={onReuse}>Reuse previous week</button>
       </div>
     </header>
+    <TrainingReportExport key={`${selectedDate}:${journalPerson}`} date={selectedDate} personId={journalPerson}
+      openDatabase={openDatabase} disabled={disabled || !week.some(day => day.date === selectedDate)} weekAvailable={week.length === 7} />
     <nav className="week week-calendar" aria-label="Workout calendar">
       {week.map(day => {
         const training = day.workouts.filter(workout => workout.status !== 'Rest day')

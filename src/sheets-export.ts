@@ -1,3 +1,4 @@
+import { getGuide, setActual } from './guided-workout'
 import { formatMuscleTargets, readSavedMuscleTargets } from './muscle-targets'
 import { formatCompactSet, type ExerciseFeedback, type Session } from './workouts'
 
@@ -27,15 +28,19 @@ export function unescapeSheetsExportCell(value: string) {
 }
 
 export function sheetsRows(session: Session, day: string) {
+  const guide = getGuide(session)
   return session.exercises.map((exercise, index) => {
-    const slots = session.guidance?.sets[index]
+    const slots = guide.sets[index]
     // Older snapshots may only have actuals. A live plan cannot supply their historical targets.
-    const targets = slots?.map(set => set.target) ?? exercise.prescription ?? []
-    const actual = slots ? slots.flatMap(({ outcome }) => {
-      if (outcome?.status === 'recorded') return [formatCompactSet(outcome.actual)]
+    const targets = exercise.prescription?.length
+      ? exercise.prescription : slots.filter(slot => !slot.prefillSource).map(slot => slot.target)
+    const actual = slots.flatMap(slot => {
+      const recorded = setActual(slot)
+      if (recorded) return [formatCompactSet(recorded)]
+      const { outcome } = slot
       if (outcome?.status === 'skipped') return [outcome.reason ? `Skipped (${outcome.reason})` : 'Skipped']
       return []
-    }) : exercise.sets.map(formatCompactSet)
+    })
     const { rir, mobility, painNotes, coachNotes } = exercise.feedback ?? {}
     const row: Cells<typeof sheetsHeaders> = [
       sheetsWeekMarker, session.date, day, exercise.name, targets.map(formatCompactSet).join(sheetsSetSeparator),

@@ -2,9 +2,11 @@ import 'fake-indexeddb/auto'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
+import { request, transaction } from './database'
 import { draftKey } from './guided-workout'
 import { openDatabase, SessionStore } from './storage'
-import { demoPlan, plannedSets, type Plan } from './workouts'
+import { readTrainingReport } from './training-report-store'
+import { demoPlan, plannedSets, type Plan, type Session } from './workouts'
 
 beforeEach(() => vi.setSystemTime(new Date(2026, 10, 23, 12)))
 afterEach(() => { cleanup(); localStorage.clear(); vi.useRealTimers(); vi.restoreAllMocks() })
@@ -201,4 +203,62 @@ test('exercise feedback survives draft reload and explicit corrections keep targ
   expect(screen.getByText('Corrected cue')).toBeDefined()
   expect(screen.getByText('Tight').getAttribute('data-tone')).toBe('yellow')
   expect(screen.getByText('N/A')).toBeDefined()
+})
+
+test('correcting a recorded legacy set to its prefill keeps it confirmed after reload', async () => {
+  const store = workoutStore()
+  const prefill = { kind: 'weight', pounds: 20, reps: 6 } as const
+  const recorded = { ...prefill, pounds: 22 }
+  const ambiguous = { kind: 'weight', pounds: 25, reps: 5 } as const
+  const snapshot: Session = {
+    id: 'legacy-completed', version: 1, planId: 'legacy-plan', planWeekday: 1, date: '2026-11-29',
+    demo: false, revision: 2, status: 'completed',
+    exercises: [{ id: 'press', name: 'Legacy Press', sets: [recorded, ambiguous] }],
+    guidance: { cursor: 2, sets: [[
+      { target: prefill, outcome: { status: 'recorded', actual: recorded } },
+      { target: ambiguous, outcome: { status: 'recorded', actual: ambiguous } },
+    ]] },
+  }
+  await transaction(store.open, ['sessions'], 'readwrite', tx => request(tx.objectStore('sessions').add(snapshot)))
+  const report = async (period: 'day' | 'week') => (await readTrainingReport(store.open, period, snapshot.date, 'local')).markdown
+  expect(await report('week')).toContain('- Completed sets: 1\n')
+
+  const savedWorkout = /2026-11-29.*completed.*legacy-c/
+  async function reopenWorkout() {
+    change('Workout date', snapshot.date)
+    await ready(savedWorkout)
+    click(savedWorkout)
+  }
+
+  const first = render(<App store={store} />)
+  await reopenWorkout()
+  click('Correct recorded results')
+  expect(valueOf('Legacy Press recorded set 1 pounds')).toBe('22')
+  expect(screen.queryByLabelText('Legacy Press recorded set 2 pounds')).toBeNull()
+  change('Legacy Press recorded set 1 pounds', '20')
+  click('Save corrections')
+  click('OK')
+  await screen.findByText('Recorded results corrected.')
+  first.unmount()
+
+  const reloaded = new SessionStore(store.open)
+  render(<App store={reloaded} />)
+  await reopenWorkout()
+  const saved = await reloaded.reopen(snapshot.id)
+  expect(saved?.exercises[0].sets).toEqual([prefill])
+  expect(saved?.guidance?.sets[0].map(set => set.prefillSource)).toEqual(['saved-set', 'copied'])
+  for (const period of ['day', 'week'] as const) {
+    const markdown = await report(period)
+    expect(markdown).toContain('- Historical targets unavailable.\n- Set 1: Actual 20 lb × 6\n- Saved set (completion unverified) 2: 25 lb × 5')
+    if (period === 'week') expect(markdown).toContain('- Completed sets: 1\n')
+  }
+
+  click('Export to Google Sheets')
+  const cells = within(screen.getByRole('region', { name: 'Google Sheets preview' })).getAllByRole('cell')
+  expect(cells.slice(4, 6).map(cell => cell.textContent)).toEqual(['', '20 lb×6'])
+  click('Correct recorded results')
+  expect(valueOf('Legacy Press recorded set 1 pounds')).toBe('20')
+  expect(valueOf('Legacy Press recorded set 1 reps')).toBe('6')
+  expect(screen.getByText('Completion unverified · 25 lb × 5')).toBeDefined()
+  expect(screen.queryByLabelText('Legacy Press recorded set 2 pounds')).toBeNull()
 })

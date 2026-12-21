@@ -1,0 +1,140 @@
+{
+  "formatVersion": 2,
+  "people": [
+    { "id": "3e697c79-85d5-4502-b352-ec36bfab4bb8", "displayName": "Alex", "archived": false, "serverVersion": "1" },
+    { "id": "5018b9cf-6629-4bf1-9773-43551037b85e", "displayName": "Sam", "archived": false, "serverVersion": "1" }
+  ],
+  "plans": [
+    {
+      "id": "strength", "version": 1, "weekday": 1, "name": "Monday Strength", "demo": false, "workoutDate": "2026-12-28",
+      "exercises": [{ "id": "squat", "name": "Updated Squat", "sets": [{ "kind": "weight", "pounds": 99, "reps": 5 }] }]
+    },
+    {
+      "id": "accessories", "version": 1, "weekday": 3, "name": "Wednesday Accessories", "demo": false, "workoutDate": "2026-12-30",
+      "exercises": [{ "id": "row", "name": "Seated Row", "sets": [{ "kind": "machine", "position": "P8", "reps": 12 }] }]
+    },
+    {
+      "id": "mobility", "version": 1, "weekday": 4, "name": "Thursday Mobility", "demo": false, "workoutDate": "2026-12-31",
+      "exercises": [{ "id": "carry", "name": "Kettlebell Carry", "sets": [], "prescription": [{ "kind": "freeform", "value": "12 kg × 20 m" }] }]
+    }
+  ],
+  "sessions": [
+    {
+      "id": "strength-sunday", "version": 1, "planId": "strength", "planWeekday": 1, "date": "2027-01-03",
+      "demo": false, "revision": 2, "status": "completed", "actualsStartEmpty": true,
+      "exercises": [
+        {
+          "id": "squat", "name": "Goblet Squat", "sets": [{ "kind": "weight", "pounds": 35, "reps": 7 }],
+          "musclesSource": "quadriceps:high", "feedback": { "rir": "2", "mobility": "Tight", "painNotes": "Knee stiff initially.\nEased during warm-up.", "coachNotes": "Pause at the bottom." }
+        },
+        { "id": "hold", "name": "Side Plank", "sets": [{ "kind": "hold", "seconds": 25, "perSide": true }] }
+      ],
+      "guidance": { "cursor": 3, "sets": [
+        [
+          { "target": { "kind": "weight", "pounds": 40, "reps": 8 }, "outcome": { "status": "recorded", "actual": { "kind": "weight", "pounds": 35, "reps": 7 } } },
+          { "target": { "kind": "weight", "pounds": 40, "reps": 8 }, "outcome": { "status": "skipped", "reason": "Time ran short." } }
+        ],
+        [{ "target": { "kind": "hold", "seconds": 30, "perSide": true }, "outcome": { "status": "recorded", "actual": { "kind": "hold", "seconds": 25, "perSide": true } } }]
+      ] }
+    },
+    {
+      "id": "strength-legacy", "version": 1, "planId": "strength", "date": "2027-01-03",
+      "demo": false, "revision": 1, "status": "completed",
+      "exercises": [{ "id": "hinge", "name": "DB Hinge", "sets": [{ "kind": "weight", "pounds": 20, "reps": 6 }] }]
+    },
+    {
+      "id": "legacy-baseline-partial", "version": 1, "planId": "strength", "planWeekday": 1, "date": "2027-01-03",
+      "demo": false, "revision": 2, "status": "active",
+      "exercises": [{
+        "id": "legacy-press", "name": "Legacy Dumbbell Press",
+        "sets": [{ "kind": "weight", "pounds": 20, "reps": 6 }, { "kind": "weight", "pounds": 25, "reps": 5 }]
+      }],
+      "guidance": { "cursor": 1, "sets": [[
+        { "target": { "kind": "weight", "pounds": 20, "reps": 6 }, "outcome": { "status": "recorded", "actual": { "kind": "weight", "pounds": 20, "reps": 6 } } },
+        { "target": { "kind": "weight", "pounds": 25, "reps": 5 }, "outcome": { "status": "recorded", "actual": { "kind": "weight", "pounds": 25, "reps": 5 } } }
+      ]] }
+    },
+    {
+      "id": "recovered-baseline-draft", "version": 1, "planId": "strength", "date": "2027-01-03",
+      "demo": false, "revision": 1, "status": "active",
+      "exercises": [{
+        "id": "legacy-curl", "name": "Legacy Dumbbell Curl",
+        "sets": [{ "kind": "weight", "pounds": 15, "reps": 8 }]
+      }],
+      "guidance": { "cursor": 1, "sets": [[
+        { "target": { "kind": "weight", "pounds": 15, "reps": 8 }, "outcome": { "status": "recorded", "actual": { "kind": "weight", "pounds": 15, "reps": 8 } } },
+        { "target": { "kind": "weight", "pounds": 20, "reps": 5 } }
+      ]] }
+    },
+    {
+      "id": "legacy-resume", "version": 1, "planId": "strength", "planWeekday": 1, "date": "2027-01-03",
+      "demo": false, "revision": 1, "status": "active",
+      "exercises": [
+        {
+          "id": "legacy-row", "name": "Legacy Dumbbell Row", "sets": [
+            { "kind": "weight", "pounds": 20, "reps": 6 },
+            { "kind": "weight", "pounds": 25, "reps": 5 }
+          ]
+        },
+        {
+          "id": "legacy-hinge", "name": "Legacy Hinge", "sets": [{ "kind": "weight", "pounds": 20, "reps": 6 }],
+          "prescription": [{ "kind": "bodyweight", "reps": 8 }]
+        }
+      ]
+    },
+    {
+      "id": "accessories-active", "version": 1, "planId": "accessories", "date": "2026-12-30",
+      "demo": false, "revision": 1, "status": "active",
+      "exercises": [{ "id": "row", "name": "Seated Row", "sets": [{ "kind": "machine", "position": "P7", "reps": 9 }] }],
+      "guidance": { "cursor": 1, "sets": [[
+        { "target": { "kind": "machine", "position": "P8", "reps": 12 }, "outcome": { "status": "recorded", "actual": { "kind": "machine", "position": "P7", "reps": 9 } } },
+        { "target": { "kind": "band", "resistance": "Blue", "reps": 10, "perSide": true } }
+      ]] }
+    },
+    {
+      "id": "private-sam", "version": 1, "planId": "private-sam-plan", "date": "2027-01-03",
+      "demo": false, "revision": 1, "status": "completed",
+      "exercises": [{ "id": "lunge", "name": "Sam's reverse lunge", "sets": [{ "kind": "weight", "pounds": 10, "reps": 4 }] }]
+    },
+    {
+      "id": "demo-sunday", "version": 1, "planId": "demo-monday-v1", "date": "2027-01-03",
+      "demo": true, "revision": 1, "status": "completed",
+      "exercises": [{ "id": "demo-exercise", "name": "Practice Only", "sets": [{ "kind": "hold", "seconds": 15 }] }]
+    }
+  ],
+  "metadata": [
+    { "id": "plan:strength", "people": [{ "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8", "role": "subject" }] },
+    { "id": "plan:accessories", "people": [{ "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8", "role": "subject" }] },
+    { "id": "plan:mobility", "people": [{ "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8", "role": "subject" }] },
+    { "id": "session:strength-sunday", "people": [{ "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8", "role": "subject" }] },
+    { "id": "session:strength-legacy", "people": [{ "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8", "role": "subject" }] },
+    { "id": "session:legacy-baseline-partial", "people": [{ "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8", "role": "subject" }] },
+    { "id": "session:recovered-baseline-draft", "people": [{ "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8", "role": "subject" }] },
+    { "id": "session:legacy-resume", "people": [{ "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8", "role": "subject" }] },
+    { "id": "session:accessories-active", "people": [{ "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8", "role": "subject" }] },
+    { "id": "session:private-sam", "people": [
+      { "personId": "5018b9cf-6629-4bf1-9773-43551037b85e", "role": "subject" },
+      { "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8", "role": "coach" }
+    ] },
+    { "id": "session:demo-sunday", "people": [{ "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8", "role": "subject" }] }
+  ],
+  "journals": [
+    {
+      "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8", "date": "2027-01-03", "version": 1,
+      "revision": "90d2a447-a980-42bd-8401-9722a96e0db1", "notes": "Afternoon workout.\nCafé walk after training.",
+      "energy": 4, "sleepQuality": 3, "soreness": 2, "mobility": 4
+    },
+    {
+      "personId": "3e697c79-85d5-4502-b352-ec36bfab4bb8", "date": "2026-12-29", "version": 1,
+      "revision": "5139da85-ea0a-4306-903e-2db564a4916a", "notes": "Easy walk on the rest day."
+    },
+    {
+      "personId": "5018b9cf-6629-4bf1-9773-43551037b85e", "date": "2027-01-03", "version": 1,
+      "revision": "c50ce08c-c050-41f0-98ac-224ad05761eb", "notes": "Sam-only observation.", "energy": 1
+    },
+    {
+      "personId": "local", "date": "2027-01-03", "version": 1,
+      "revision": "09493d75-4203-4304-836f-f45f3107dc71", "notes": "Local profile observation."
+    }
+  ]
+}

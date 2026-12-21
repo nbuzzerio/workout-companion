@@ -19,8 +19,10 @@ export const performanceSchema = z.discriminatedUnion('kind', [
 ])
 export const guidanceSchema = z.object({
   cursor: measurement.int(),
+  source: z.literal('plan').optional(),
   sets: z.array(z.array(z.object({
     target: performanceSchema,
+    prefillSource: z.enum(['saved-set', 'draft', 'copied']).optional(),
     outcome: z.discriminatedUnion('status', [
       z.object({ status: z.literal('recorded'), actual: performanceSchema }),
       z.object({ status: z.literal('skipped'), reason: nonblank.optional() }),

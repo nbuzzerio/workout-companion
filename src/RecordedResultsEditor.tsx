@@ -51,10 +51,11 @@ export function RecordedResultsEditor({ session, busy, error, onChange, onError,
           const actual = setActual(set)
           const key = `${exerciseIndex}:${setIndex}`
           return <div className="editor-set" key={key}>
-            <div className="editor-set-heading"><strong>Set {setIndex + 1}</strong>{session.guidance && <span>Planned {formatSet(set.target)}</span>}</div>
+            <div className="editor-set-heading"><strong>Set {setIndex + 1}</strong>{session.guidance && !set.prefillSource && <span>Planned {formatSet(set.target)}</span>}</div>
             {actual ? <PerformanceFields performance={actual} label={`${exercise.name} recorded set ${setIndex + 1}`} fields={setEdits[key]}
               onChange={fields => { setSetEdits(edits => ({ ...edits, [key]: fields })); onChange() }} />
-              : <p>Skipped{set.outcome?.status === 'skipped' && set.outcome.reason && <span className="skip-reason">{set.outcome.reason}</span>}</p>}
+              : set.outcome?.status === 'skipped' ? <p>Skipped{set.outcome.reason && <span className="skip-reason">{set.outcome.reason}</span>}</p>
+              : <p>Completion unverified · {formatSet(set.target)}</p>}
           </div>
         })}
         <ExerciseFeedbackFields feedback={feedbackEdits[exerciseIndex] ?? exercise.feedback} disabled={busy}
