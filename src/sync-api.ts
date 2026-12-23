@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { commonSchema, exchangeSchema, personSchema, spaceSchema, type ExchangeRequest, type Space, type Person } from './sync'
+import { commonSchema, exchangeSchema, personSchema, same, spaceSchema, type ExchangeRequest, type Space, type Person } from './sync'
+import { capabilitiesSchema, v2ExchangeSchema, type DownloadPage, type V2Request } from './sync-g1'
 
 export function syncProblem(error: unknown): string {
   if (error instanceof DOMException && error.name === 'QuotaExceededError') return 'Device storage is full. Free disk space and retry Sync. Your local workouts are preserved.'
@@ -94,7 +95,20 @@ export class SyncApi {
     this.cancel()
     this.passwordRequired = true
   }
-  async exchange(request: ExchangeRequest) { return exchangeSchema.parse(await this.call('/apps/workout/exchange', request)) }
+  async exchange(request: ExchangeRequest) {
+    const page = exchangeSchema.parse(await this.call('/apps/workout/exchange', request))
+    checkPage(page, request)
+    return page
+  }
+  async syncCapabilities() {
+    if (!this.session) throw new ApiError(401, 'UNAUTHENTICATED')
+    return capabilitiesSchema.parse(await this.call('/apps/workout/sync-capabilities'))
+  }
+  async exchangeV2(request: V2Request) {
+    const page = v2ExchangeSchema.parse(await this.call('/apps/workout/exchange', request))
+    checkPage(page, request)
+    return page
+  }
   async space(id: string) { return spaceSchema.parse(await this.call(`/spaces/${encodeURIComponent(id)}`)) }
   async common(cursor: string | null) { return commonSchema.parse(await this.call('/common/changes', { protocolVersion: 1, cursor, limit: 50 })) }
   async directory(kind: 'people'): Promise<Person[]>
@@ -116,5 +130,21 @@ export class SyncApi {
   async createPerson(id: string, displayName: string) {
     try { return personSchema.parse(await this.call('/people', { id, displayName })) }
     catch (e) { if (e instanceof ApiError && e.code === 'ID_EXISTS') return personSchema.parse(await this.call(`/people/${encodeURIComponent(id)}`)); throw e }
+  }
+}
+
+function checkPage(page: DownloadPage, request: ExchangeRequest | V2Request) {
+  const valid = page.results.length === request.changes.length && page.results.every((result, i) => {
+    const operation = request.changes[i]
+    if (result.operationId !== operation.operationId) return false
+    if (result.status === 'accepted') return BigInt(result.serverVersion) === BigInt(operation.baseServerVersion ?? '0') + 1n
+    return result.status !== 'conflict' || (result.serverVersion === (result.current?.serverVersion ?? null) &&
+      (!result.current || (result.current.kind === operation.kind && result.current.recordId === operation.recordId)))
+  })
+  if (!valid || page.changes.length > request.limit || (page.hasMore && (!page.changes.length || page.cursor === request.cursor)) ||
+    (page.acceptedOperationIds !== undefined && !same(page.acceptedOperationIds, page.results.filter(result => result.status === 'accepted').map(result => result.operationId))) ||
+    (page.rejected !== undefined && !same(page.rejected, page.results.filter(result => result.status === 'rejected'))) ||
+    (page.conflicts !== undefined && !same(page.conflicts, page.results.filter(result => result.status === 'conflict')))) {
+    throw new Error('Invalid operation outcomes or download page. Saved changes will retry.')
   }
 }

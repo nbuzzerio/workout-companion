@@ -1,13 +1,17 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import App from './App'
 import { draftKey, skipSets, startGuidedWorkout } from './guided-workout'
 import { JournalStore } from './journal-store'
+import { journalCollection } from './journal'
 import { SessionStore } from './storage'
+import type { Person, Space } from './sync'
+import { SyncStore } from './sync-store'
 import { createSession, demoPlan, type Plan, type Session } from './workouts'
 
 beforeEach(() => vi.setSystemTime(new Date(2026, 10, 23, 12)))
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); localStorage.clear() })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear() })
 
 function memoryStore(plans = [demoPlan]) {
   const store = new SessionStore()
@@ -187,7 +191,7 @@ test('save requires confirmation, reports a denied write, and can reopen the sam
 
 test('a failed quick note save keeps the observation and the unrecorded set available for retry', async () => {
   const savedNote = { version: 1 as const, revision: crypto.randomUUID(), personId: 'local', date: '2026-11-23', notes: 'Felt steady.' }
-  vi.spyOn(JournalStore.prototype, 'day').mockResolvedValue({ entry: undefined, people: [] })
+  vi.spyOn(JournalStore.prototype, 'day').mockResolvedValue({ entry: undefined, people: [], targets: [], spaceId: undefined, spaceName: undefined, linked: false, scope: undefined, deleted: false })
   const save = vi.spyOn(JournalStore.prototype, 'addNote').mockRejectedValueOnce(new Error('Journal storage unavailable'))
     .mockResolvedValueOnce(savedNote)
   render(<App store={memoryStore()} />)
@@ -202,9 +206,99 @@ test('a failed quick note save keeps the observation and the unrecorded set avai
   expect(valueOf('Quick observation')).toBe(savedNote.notes)
   click('Save note')
   await screen.findByText('Quick note saved.')
-  expect(save.mock.calls).toEqual(Array(2).fill(['local', '2026-11-23', 'Felt steady.']))
+  expect(save.mock.calls).toEqual(Array(2).fill(['local', '2026-11-23', 'Felt steady.', undefined]))
   expect(valueOf('DB Deadlift set 1 reps')).toBe('9')
   expect(localStorage.getItem(draftKey)).toBe(before)
+})
+
+test.each(['full editor', 'quick note'] as const)('enrollment leaves the open private %s local until adoption', async control => {
+  vi.stubGlobal('indexedDB', new IDBFactory())
+  vi.stubGlobal('IDBKeyRange', IDBKeyRange)
+  const store = memoryStore()
+  const sync = new SyncStore(store.open)
+  const journal = new JournalStore(store.open)
+  const person: Person = { id: crypto.randomUUID(), displayName: 'Synthetic Person', archived: false, serverVersion: '1' }
+  const space: Space = { id: crypto.randomUUID(), name: 'Synthetic Space', kind: 'personal', archived: false, serverVersion: '1' }
+  const principalId = crypto.randomUUID()
+  await sync.cacheDirectory([person], [space])
+  await sync.patch({ phase: 'ready', spaceId: space.id, principalId })
+  render(<App store={store} />)
+  await screen.findByRole('option', { name: person.displayName })
+  change('Journal person', person.id)
+  await screen.findByRole('button', { name: 'Add entry' })
+  const note = 'Private when I started typing.'
+  if (control === 'full editor') {
+    click('Add entry')
+    expect(screen.getByRole('dialog', { name: 'Daily journal' }).textContent).toContain('This entry stays on this device.')
+    change('Journal notes', note)
+  } else {
+    click('Quick note')
+    change('Quick observation', note)
+  }
+
+  await act(async () => {
+    await sync.patch({ observedPolicy: {
+      name: 'Workout Companion', space: 'personal', spaceId: space.id, principalId,
+      minReader: 2, minWriter: 2, revision: 2, collections: [journalCollection],
+    } })
+  })
+  await screen.findByText('Personal Space journal. Saved changes sync across signed-in devices.')
+  click(control === 'full editor' ? 'Save entry' : 'Save note')
+  await screen.findByText(note)
+  expect(await journal.day(person.id, '2026-11-23')).toMatchObject({ entry: { notes: note }, linked: false, targets: [person] })
+  expect(await sync.summary()).toMatchObject({ pending: 0 })
+  click('Adopt local entry')
+  const confirm = screen.getByRole('dialog')
+  expect(confirm.textContent).toContain(`${person.displayName} (${person.id}) in the personal Space ${space.name}`)
+  fireEvent.click(within(confirm).getByRole('button', { name: 'OK' }))
+  await screen.findByText(/Entry adopted/)
+  expect(await sync.summary()).toMatchObject({ pending: 1 })
+})
+
+test('the first expired-session response from Refresh People and Spaces makes a new named entry private', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory())
+  vi.stubGlobal('IDBKeyRange', IDBKeyRange)
+  vi.stubGlobal('navigator', {
+    onLine: true,
+    locks: { request: async (_name: string, _options: LockOptions, run: () => unknown) => run() },
+  })
+  const store = memoryStore()
+  const sync = new SyncStore(store.open)
+  const person: Person = { id: crypto.randomUUID(), displayName: 'Synthetic Person', archived: false, serverVersion: '1' }
+  const space: Space = { id: crypto.randomUUID(), name: 'Synthetic Space', kind: 'personal', archived: false, serverVersion: '1' }
+  const principalId = crypto.randomUUID()
+  await sync.cacheDirectory([person], [space])
+  await sync.patch({ phase: 'ready', paused: true, spaceId: space.id, principalId, observedPolicy: {
+    name: 'Workout Companion', space: 'personal', spaceId: space.id, principalId,
+    minReader: 2, minWriter: 2, revision: 2, collections: [journalCollection],
+  } })
+  const fetchApi = vi.fn(async (path: string) => {
+    if (path === '/api/v1/auth/session') return Response.json({ principalId, csrfToken: 'synthetic-csrf', expiresAt: Date.now() + 360000 })
+    expect(path).toBe('/api/v1/people?limit=100')
+    return Response.json({ error: { code: 'UNAUTHENTICATED' } }, { status: 401 })
+  })
+  vi.stubGlobal('fetch', fetchApi)
+
+  render(<App store={store} />)
+  await screen.findByRole('option', { name: person.displayName })
+  change('Journal person', person.id)
+  await screen.findByText('Personal Space journal. Saved changes sync across signed-in devices.')
+  fireEvent.click(screen.getByText('Advanced sync settings'))
+  const refresh = await screen.findByRole('button', { name: 'Refresh People and Spaces' })
+  await waitFor(() => expect((refresh as HTMLButtonElement).disabled).toBe(false))
+  fireEvent.click(refresh)
+  await screen.findByText('Sign in required')
+  expect(fetchApi.mock.calls).toEqual([['/api/v1/auth/session', expect.anything()], ['/api/v1/people?limit=100', expect.anything()]])
+  expect(await sync.settings()).toMatchObject({ principalId, signInRequired: true })
+
+  await screen.findByText('Journal saved on this device. Existing entries need adoption to sync.')
+  click('Add entry')
+  const editor = screen.getByRole('dialog', { name: 'Daily journal' })
+  expect(editor.textContent).toContain('This entry stays on this device.')
+  change('Journal notes', 'Private after refreshing People and Spaces.')
+  click('Save entry')
+  await screen.findByText('Private after refreshing People and Spaces.')
+  expect(await sync.summary()).toMatchObject({ pending: 0 })
 })
 
 test('a partially typed machine position survives reload and blocks recording until valid', async () => {
