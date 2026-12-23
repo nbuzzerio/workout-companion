@@ -24,7 +24,7 @@ async function defaultSpaceId(principalId: string) {
 export async function boundSpace(api: SyncApi, id: string) {
   try {
     const space = await api.space(id)
-    if (space.kind !== 'personal' || space.archived) throw new Error('The connected space is inactive. Restore its personal space access to resume sync.')
+    if (space.id !== id || space.kind !== 'personal' || space.archived) throw new Error('The connected space is inactive. Restore its personal space access to resume sync.')
     return space
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) throw new Error('The connected space is missing. Restore it in the original household to resume sync.', { cause: error })
@@ -53,7 +53,7 @@ export async function discoverSpace(api: SyncApi, state: Settings, principalId: 
   // operations or adopting a probe cursor as the device's download position.
   const established: Space[] = []
   for (const space of personal) {
-    const page = await api.exchange({ protocolVersion: 1, appId: 'workout', deviceId: state.deviceId, spaceId: space.id, cursor: null, changes: [], limit: 1 })
+    const page = await api.exchangeV2({ protocolVersion: 2, reader: 2, writer: 2, appId: 'workout', deviceId: state.deviceId, spaceId: space.id, cursor: null, changes: [], limit: 1 })
     if (page.changes.length) established.push(space)
   }
   if (established.length === 1) return established[0]

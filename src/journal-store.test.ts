@@ -112,7 +112,7 @@ test('the v2 upgrade retains device identity, binding, pending work and history'
   }
   const legacy = await request(v2)
   legacy.close()
-  expect(await store.day(alex.id, tuesday)).toEqual({ people: [alex], entry: undefined })
+  expect(await store.day(alex.id, tuesday)).toMatchObject({ people: [alex], entry: undefined, linked: false, targets: [] })
   await store.save(alex.id, tuesday, { sleepQuality: 4 })
   expect(await sync.view()).toMatchObject({ settings, pending: [pending], plans: [demoPlan], sessions: [session], people: [alex] })
 })

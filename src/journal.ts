@@ -20,8 +20,15 @@ export function hasObservations(fields: Observations) {
 }
 export const journalSchema = observations.extend({
   version: z.literal(1), revision: z.uuid(), personId: z.union([z.literal(localPersonId), z.uuid()]), date: z.iso.date(),
-}).strict().refine(hasObservations, 'Add a note or a rating to save an entry.')
+}).passthrough().refine(hasObservations, 'Add a note or a rating to save an entry.')
 export type JournalEntry = z.infer<typeof journalSchema>
+
+export const journalCollection = { kind: 'journal', identity: 'id', maxBytes: 65536, resurrection: false } as const
+export const journalRecordId = (personId: string, date: string) => `${personId}:${date}`
+export const journalRecordKey = (recordId: string) => recordId.split(':', 2)
+export const journalValueSchema = journalSchema.safeExtend({ id: z.string(), personId: z.uuid() })
+  .refine(value => value.id === journalRecordId(value.personId, value.date))
+export type JournalValue = z.infer<typeof journalValueSchema>
 
 export function weeklyAverages(entries: JournalEntry[]) {
   return journalRatings.flatMap(({ key, label }) => {

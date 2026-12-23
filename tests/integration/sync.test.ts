@@ -128,7 +128,7 @@ test('lost HTTP response replays identical immutable operation and server applie
   const d = await device(); await connect(d); await d.local.ensurePlan(demoPlan)
   const original = f.clientFetch(); const api = new SyncApi(original); await api.login(password)
   let drop = true; const requests: string[] = []
-  const flaky = new SyncApi(async (url, init) => { const r = await original(url, init); if (String(url).endsWith('/exchange')) { requests.push(String(init?.body)); if (drop) { drop = false; throw new Error('Lost response') } } return r }); flaky.session = api.session
+  const flaky = new SyncApi(async (url, init) => { const r = await original(url, init); if (String(url).endsWith('/exchange') && JSON.parse(String(init?.body)).changes.length) { requests.push(String(init?.body)); if (drop) { drop = false; throw new Error('Lost response') } } return r }); flaky.session = api.session
   const engine = new SyncEngine(d.store, flaky, async work => work())
   const before = await d.store.batch(); await engine.run(true); expect(await d.store.batch()).toEqual(before)
   await engine.run(true); expect((await d.store.view()).pending).toEqual([])
@@ -209,7 +209,8 @@ test('initial staging and common-directory pagination resume across restart befo
   for (let i = 0; i < 55; i++) f.person(`Person ${i}`)
   await d.store.begin(space, f.owner, 0)
   const s = await d.store.settings()
-  const first = await d.api.exchange({ protocolVersion: 1, appId: 'workout', deviceId: s.deviceId, spaceId: space.id, cursor: null, limit: 1, changes: [] })
+  await d.store.prepareV2Stage(s.controlVersion!)
+  const first = await d.api.exchangeV2({ protocolVersion: 2, reader: 2, writer: 2, appId: 'workout', deviceId: s.deviceId, spaceId: space.id, cursor: null, limit: 1, changes: [] })
   expect(first.hasMore).toBe(true); await d.store.stage(first)
   expect((await d.store.view()).plans).toEqual([]); expect((await d.store.settings()).stageCursor).toBe(first.cursor)
   const restarted = new SyncEngine(new SyncStore(d.open), d.api, async work => work()); await restarted.run(true)
@@ -227,7 +228,7 @@ test('pause retains a server-accepted delayed response even if the other tab mis
   let delay = true
   const api = new SyncApi(async (url, init) => {
     const response = await transport(url, init)
-    if (String(url).endsWith('/exchange') && delay) { delay = false; expect(response.ok).toBe(true); notifyAccepted(); await held }
+    if (String(url).endsWith('/exchange') && delay && JSON.parse(String(init?.body)).changes.length) { delay = false; expect(response.ok).toBe(true); notifyAccepted(); await held }
     return response
   })
   await api.login(password)

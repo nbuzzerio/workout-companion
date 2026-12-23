@@ -419,12 +419,12 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   const journalDate = showSession && session ? session.date : date
   const note = quickNotes.get(journalPerson, journalDate)
   const journal = selectedDay && <DailyJournal store={journalStore} date={journalDate} personId={journalPerson}
-    compact={showSession} disabled={busy || loading} note={note}
+    compact={showSession} disabled={busy || loading} note={note} requestConfirmation={requestConfirmation}
     week={draft ? undefined : { first: selectedWeek[0].date, last: selectedWeek[selectedWeek.length - 1].date,
       onSelect: date => selectWorkout({ date }) }}
-    onNote={text => quickNotes.update(journalPerson, journalDate, text)}
-    onSaveNote={() => withSave(async () => {
-      await journalStore.addNote(journalPerson, journalDate, note)
+    onNote={(text, scope) => quickNotes.update(journalPerson, journalDate, text, scope)}
+    onSaveNote={scope => withSave(async () => {
+      await journalStore.addNote(journalPerson, journalDate, note?.text ?? '', scope)
       quickNotes.update(journalPerson, journalDate, '')
     })}
     onOpen={context => { setJournalError(''); setEditor({ kind: 'journal', ...context }) }}
@@ -443,14 +443,14 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
     {journalEditor && <JournalEditor context={journalEditor} busy={busy} error={journalError}
       onChange={() => { setEditorDirty(true); setJournalError('') }} onCancel={editorActions.onCancel}
       onSave={fields => void saveEditor(async () => {
-        await journalStore.save(journalEditor.personId, journalEditor.date, fields, journalEditor.entry)
+        await journalStore.save(journalEditor.personId, journalEditor.date, fields, journalEditor.entry, journalEditor.scope)
         if (journalEditor.quickNote) quickNotes.update(journalEditor.personId, journalEditor.date, '')
         setMessage('Journal entry saved on this device.')
       })}
       onDelete={() => {
         const entry = journalEditor.entry
         if (entry) requestConfirmation(`Delete the journal entry for ${journalEditor.personName} on ${formatDay(journalEditor.date)}?`, () => {
-          void saveEditor(async () => { await journalStore.remove(entry); setMessage('Journal entry deleted.') })
+          void saveEditor(async () => { await journalStore.remove(entry, journalEditor.scope); setMessage('Journal entry deleted.') })
         })
       }} />}
     <PwaStatus canReload={!dirty && !editorDirty && !busy && !loading && !recoveryError} />

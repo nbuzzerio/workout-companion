@@ -12,7 +12,7 @@ import { restoreNewDatabase, validateRecoveryExport } from '../scripts/recover-w
 const principal = crypto.randomUUID(), space = { id: crypto.randomUUID(), name: 'Test', kind: 'personal' as const, archived: false, serverVersion: '1' }
 function device() { const name = crypto.randomUUID(); const open = () => openDatabase(name); return { name, open, local: new SessionStore(open), sync: new SyncStore(open) } }
 async function ready(d: ReturnType<typeof device>) { await d.sync.begin(space, principal, 0); await d.sync.stage(page([])); await d.sync.reconcile() }
-function snapshot(value = demoPlan, serverVersion = '1'): Snapshot { return { kind: 'plan', recordId: value.id, schemaVersion: 1, value, people: [], deleted: false, serverVersion, createdAt: '', updatedAt: '', updatedBy: principal, deviceId: crypto.randomUUID() } }
+function snapshot(value = demoPlan, serverVersion = '1'): Snapshot & { kind: 'plan' } { return { kind: 'plan', recordId: value.id, schemaVersion: 1, value, people: [], deleted: false, serverVersion, createdAt: '', updatedAt: '', updatedBy: principal, deviceId: crypto.randomUUID() } }
 function page(changes: Snapshot[], ops: Operation[] = [], version = '1', cursor = 'cursor') { return exchangeSchema.parse({ protocolVersion: 1, changes, cursor, hasMore: false, results: ops.map(op => ({ operationId: op.operationId, status: 'accepted', serverVersion: version })), acceptedOperationIds: ops.map(op => op.operationId), rejected: [], conflicts: [] }) }
 
 test('real V1 upgrade abort rolls back DDL, retries preserve history, metadata and draft', async () => {
