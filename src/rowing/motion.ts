@@ -79,30 +79,36 @@ export function createRowingMotion(source: RowingSource, nowMs: () => number) {
     return interval === undefined ? firstTarget : clamp(60 / interval / settings.cadenceAtOne, [minMovingSpeed, maxMovingSpeed])
   }
 
-  function stroke(at: number) {
+  function stroke(at: number, reportedSpm?: number) {
     advance(at)
     const gap = lastStrokeAt === undefined ? undefined : at - lastStrokeAt
-    if (gap !== undefined && gap < shortestInterval) return
-
-    if (gap === undefined || gap > longestInterval || (interval !== undefined && phase === 'coasting')) {
+    // An FTMS update can cover several strokes or arrive in a burst. Prefer
+    // the reported rate over timing the notifications. Smooth the *target*
+    // only, so this estimate never changes the displayed machine reading.
+    if (reportedSpm && reportedSpm > 0) {
+      const period = clamp(60 / reportedSpm, [shortestInterval, longestInterval])
+      interval = interval === undefined || phase === 'coasting' ? period : 0.62 * period + 0.38 * interval
+    } else if (gap !== undefined && gap < shortestInterval) return
+    else if (gap === undefined || gap > longestInterval || (interval !== undefined && phase === 'coasting')) {
       interval = undefined
     } else {
       interval = interval === undefined ? gap : 0.62 * gap + 0.38 * interval
     }
     lastStrokeAt = at
-    holdUntil = at + (interval === undefined ? firstStrokeHold : Math.max(interval, gap ?? 0) * 1.35 + 0.25)
+    const hold = interval === undefined ? firstStrokeHold : Math.max(interval, gap ?? 0) * 1.35 + 0.25
+    holdUntil = at + (reportedSpm !== undefined ? Math.min(hold, longestInterval) : hold)
     segment = atTime(at)
     if (phase === 'stopped') segment.speed = minMovingSpeed
     phase = 'moving'
     target = cadenceTarget()
   }
 
-  function update(): RowingMotionSnapshot {
+  function update(reportedSpm?: number): RowingMotionSnapshot {
     const at = nowMs() / 1000
     const latest = source.getSnapshot().latestStroke
     if (latest && (latest.sequence !== seenStroke?.sequence || latest.timestampMs !== seenStroke.timestampMs)) {
       seenStroke = latest
-      stroke(Math.max(segment.at, Math.min(at, latest.timestampMs / 1000)))
+      stroke(Math.max(segment.at, Math.min(at, latest.timestampMs / 1000)), reportedSpm)
     }
     advance(at)
     const { speed, position } = atTime(at)

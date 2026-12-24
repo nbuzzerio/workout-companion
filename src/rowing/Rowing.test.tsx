@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { Rowing } from './Rowing'
+import { createFixture } from './ftms-fixture'
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
@@ -148,7 +149,7 @@ test('hiding the page pauses an active sample and discards future strokes', () =
   }
 })
 
-test('local selection starts still, preview is independent, and replacement and exit release their sources', async () => {
+test('selection preserves a running sample, preview is independent, and replacement and exit release their sources', async () => {
   vi.useFakeTimers({ toFake: ['performance', 'requestAnimationFrame', 'cancelAnimationFrame'] })
   const create = vi.fn().mockReturnValueOnce('blob:first').mockReturnValueOnce('blob:next').mockReturnValueOnce('blob:last')
   const revoke = vi.fn()
@@ -174,11 +175,16 @@ test('local selection starts still, preview is independent, and replacement and 
   expect(count()).toBe('1')
   select([file])
   const video = view.container.querySelector('video')!
-  expect(count()).toBe('0')
+  expect(count()).toBe('1')
+  expect(screen.getByRole('status').textContent).toBe('Sample active · Rowing')
   expect(create).toHaveBeenCalledExactlyOnceWith(file)
   expect(video.loop && video.playsInline && video.muted).toBe(true)
   expect(view.container.textContent).not.toContain(file.name)
-  expect(play).not.toHaveBeenCalled()
+  await act(async () => { vi.advanceTimersByTime(3100) })
+  expect(count()).toBe('2')
+  expect(video.paused).toBe(false)
+  fireEvent.click(button('Reset'))
+  play.mockClear()
   expect(vi.getTimerCount()).toBe(0)
 
   await act(async () => { fireEvent.keyDown(screen.getByRole('heading'), space) })
@@ -189,6 +195,12 @@ test('local selection starts still, preview is independent, and replacement and 
   fireEvent.click(button('Pause'))
   expect(video.paused).toBe(true)
   expect(video.currentTime).toBe(1.25)
+  fireEvent.click(button('1× preview'))
+  advance(3000)
+  fireEvent.click(button('Back to interactive'))
+  expect(button('Stroke').disabled).toBe(true)
+  expect(elapsed()).toBe('0:02')
+  expect(video.paused).toBe(true)
   await act(async () => { fireEvent.click(button('Resume')) })
   expect(video.paused).toBe(false)
   expect(video.currentTime).toBe(1.25)
@@ -202,9 +214,20 @@ test('local selection starts still, preview is independent, and replacement and 
   expect(count()).toBe('1')
   fireEvent.click(button('Back to interactive'))
   expect(video.paused).toBe(true)
-  advance(4000)
+  expect(elapsed()).toBe('0:02')
+  advance(4200) // Allow the throttled readout to publish the six-second tick.
+  expect(elapsed()).toBe('0:06')
   expect(count()).toBe('1')
   expect(video.paused).toBe(true)
+  fireEvent.click(button('1× preview'))
+  const visibility = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  fireEvent(document, new Event('visibilitychange'))
+  visibility.mockReturnValue(false)
+  fireEvent(document, new Event('visibilitychange'))
+  fireEvent.click(button('Back to interactive'))
+  expect(button('Stroke').disabled).toBe(true)
+  advance(3000)
+  expect(elapsed()).toBe('0:06')
   fireEvent.click(button('Reset'))
   expect(video.currentTime).toBe(0)
   expect(count()).toBe('0')
@@ -224,4 +247,32 @@ test('local selection starts still, preview is independent, and replacement and 
   view.unmount()
   expect(vi.getTimerCount()).toBe(0)
   expect(revoke.mock.calls).toEqual([['blob:first'], ['blob:next'], ['blob:last']])
+})
+
+test('Reset and New session wait for fresh machine counts without losing the subscription', async () => {
+  vi.useFakeTimers()
+  const fixture = createFixture()
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('navigator', { bluetooth: fixture.port })
+  render(<Rowing onBack={vi.fn()} />)
+  await act(async () => { fireEvent.click(button('Start simulated FTMS')) })
+  const report = (value: number) => act(() => fixture.send(0, 0, 40, value, 0))
+  const strokes = () => screen.getByText('Session strokes').nextElementSibling?.textContent
+  report(20)
+  report(21)
+  expect(strokes()).toBe('1')
+  for (const [action, baseline] of [['Reset', 23], ['New session', 26]] as const) {
+    advance(2000)
+    if (action === 'New session') fireEvent.click(button('End session'))
+    fireEvent.click(button(action))
+    act(() => fixture.send(5, 0, 100, 0, 0))
+    report(baseline)
+    advance(2000)
+    expect(strokes()).toBe('0')
+    expect(elapsed()).toBe('0:00')
+    expect(screen.getByRole('status').textContent).toBe('Ready')
+    report(baseline + 1)
+    report(baseline + 1)
+    expect(strokes()).toBe('1')
+  }
 })

@@ -24,15 +24,24 @@ try {
   fs.cpSync(path.join(repository, 'dist'), path.join(root, 'incoming', slug, manifest.release), { recursive: true });
   // Validate and activate the real build through the production symlink layout.
   new Releases(root).activate(slug, manifest.release);
+  fs.mkdirSync(path.join(root, 'apps', 'workout-other'));
+  fs.writeFileSync(path.join(root, 'apps', 'workout-other', 'index.html'), 'other app');
   fs.copyFileSync(path.join(repository, 'infra/nginx/personal-apps.conf'), path.join(root, 'apps.conf'));
+  fs.copyFileSync(path.join(repository, 'infra/nginx/workout-media-map.conf'), path.join(root, 'media-map.conf'));
+  // Exercise two enforced policies, each formerly falling back to default-src.
+  const policies = ["default-src 'self'; frame-ancestors 'none'", "default-src 'self'; object-src 'none'"];
   const securityHeaders = {
-    'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'",
     'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
     'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
   };
-  const headerText = Object.entries(securityHeaders).map(([name, value]) => `add_header ${name} "${value}" always;`).join('\n');
-  fs.writeFileSync(path.join(root, 'security.conf'), headerText);
-  fs.writeFileSync(path.join(root, 'default.conf'), `server { listen 80; server_name localhost; ${headerText} include /etc/nginx/personal-apps.conf; location / { return 200 "existing site"; } }`);
+  const headers = suffix => [
+    ...Object.entries(securityHeaders).map(([name, value]) => `add_header ${name} "${value}" always;`),
+    ...policies.map(value => `add_header Content-Security-Policy "${value}${suffix}" always;`),
+  ].join('\n');
+  const headerText = headers('');
+  fs.writeFileSync(path.join(root, 'security.conf'), headers('$workout_media_csp'));
+  fs.writeFileSync(path.join(root, 'default.conf'), `include /srv/personal-apps/media-map.conf;
+    server { listen 80; server_name localhost; ${headerText} include /etc/nginx/personal-apps.conf; location / { return 200 "existing site"; } }`);
   let port;
   if (binary) {
     const config = path.join(root, 'apps.conf');
@@ -41,7 +50,7 @@ try {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     const tempPaths = ['client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi'].map(kind => `${kind}_temp_path ${root}/${kind};`).join(' ');
     const mimeTypes = 'types { text/html html; text/css css; application/javascript js; image/png png; application/manifest+json webmanifest; application/json json; }';
-    fs.writeFileSync(path.join(root, 'nginx.conf'), `pid ${root}/nginx.pid; error_log stderr; events {} http { ${tempPaths} ${mimeTypes} access_log off; default_type application/octet-stream; server { listen 127.0.0.1:${port}; ${headerText} include ${root}/apps.conf; location / { return 200 "existing site"; } } }`);
+    fs.writeFileSync(path.join(root, 'nginx.conf'), `pid ${root}/nginx.pid; error_log stderr; events {} http { include ${root}/media-map.conf; ${tempPaths} ${mimeTypes} access_log off; default_type application/octet-stream; server { listen 127.0.0.1:${port}; ${headerText} include ${root}/apps.conf; location / { return 200 "existing site"; } } }`);
     const options = ['-p', `${root}/`, '-c', path.join(root, 'nginx.conf')];
     run(binary, ['-t', ...options]);
     processHandle = spawn(binary, [...options, '-g', 'daemon off;'], { stdio: 'inherit' });
@@ -71,8 +80,11 @@ try {
   const js = await request(base + asset); assert.equal(js.status, 200); assert.ok(['application/javascript', 'text/javascript'].includes(js.headers.get('Content-Type')));
   assert.equal((await request(base + 'sw.js')).status, 200);
   for (const route of ['/apps/', `/apps/missing-${slug}/settings`, '/apps/Bad/settings', '/apps/bad--slug/', '/apps/' + 'a'.repeat(49) + '/', base + 'assets/missing.js', base + 'missing.png', base + '.env', base + 'folder/.secret', base.slice(0, -1)]) assert.equal((await request(route)).status, 404, route);
-  for (const route of ['/', base, base + 'settings', base + asset, base + 'sw.js', base + 'assets/missing.js']) {
+  for (const route of ['/', '/apps/workout-other/', '/apps/workout-other/settings', base, base + 'index.html', base + 'settings', base + asset, base + 'sw.js', base + 'assets/missing.js']) {
     const response = await request(route);
+    if (route.startsWith('/apps/workout-other/')) assert.equal(response.body, 'other app');
+    const suffix = route.startsWith(base) ? "; media-src 'self' blob:" : '';
+    assert.equal(response.headers.get('Content-Security-Policy'), policies.map(value => value + suffix).join(', '), route);
     for (const [name, value] of Object.entries(securityHeaders)) assert.equal(response.headers.get(name), value, `${route} ${name}`);
   }
   console.log('Nginx: configuration, existing site, SPA deep links, static assets, cache headers, unknown apps, invalid paths and security headers passed.');

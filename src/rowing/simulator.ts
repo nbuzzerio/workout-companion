@@ -7,7 +7,7 @@ interface SimulationSnapshot extends RowingSourceSnapshot {
 
 interface RowingSimulator extends RowingSource {
   getSnapshot(): SimulationSnapshot
-  stroke(): void
+  stroke(count?: number): void
   pause(): void
   resume(): void
   reset(): void
@@ -54,7 +54,7 @@ export function createSimulator(nowMs: () => number = () => performance.now()): 
       listeners.add(onUpdate)
       return () => { listeners.delete(onUpdate) }
     },
-    stroke() {
+    stroke(count = 1) {
       if (snapshot.phase === 'paused') return
       const atMs = timestamp()
       if (snapshot.phase === 'ready') runningSinceMs = atMs
@@ -64,7 +64,7 @@ export function createSimulator(nowMs: () => number = () => performance.now()): 
       publish({
         ...current,
         phase: 'rowing',
-        latestStroke: { sequence: (snapshot.latestStroke?.sequence ?? 0) + 1, timestampMs: atMs },
+        latestStroke: { sequence: (snapshot.latestStroke?.sequence ?? 0) + count, timestampMs: atMs },
         cadence: intervalMs === undefined ? { status: 'missing' } : intervalMs > 0
           ? { status: 'available', value: 60_000 / intervalMs, unit: 'strokes/min', provenance: 'estimated', timestampMs: atMs }
           : current.cadence,

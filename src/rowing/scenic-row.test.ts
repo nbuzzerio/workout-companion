@@ -92,3 +92,35 @@ test.each(['pause', 'suspend', 'frame gap'] as const)('%s cancels the sample and
   row.stroke()
   expect(row.read()).toMatchObject({ latestStroke: { sequence: 2 }, motion: { speed: 0.25, positionSeconds: position, cadenceSpm: null } })
 })
+
+test('only preview of an active row can restart the clock and a suspension overrides it', () => {
+  let now = 0
+  const row = createScenicRow(() => now)
+  row.beginPreview()
+  row.endPreview()
+  expect(row.read().phase).toBe('ready')
+  row.stroke()
+  now = 700
+  row.beginPreview()
+  now += 12000
+  row.stroke()
+  row.endPreview()
+  expect(row.read()).toMatchObject({ phase: 'rowing', activeMs: 700, latestStroke: { sequence: 1 } })
+  now += 500
+  row.beginPreview()
+  row.suspend()
+  now += 9000
+  row.endPreview()
+  expect(row.read()).toMatchObject({ phase: 'paused', activeMs: 1200 })
+  row.beginPreview()
+  row.endPreview()
+  expect(row.read().phase).toBe('paused')
+  row.resume()
+  now += 500
+  row.tick()
+  expect(row.read().activeMs).toBe(1700)
+  row.beginPreview()
+  row.reset()
+  row.endPreview()
+  expect(row.read()).toMatchObject({ phase: 'ready', activeMs: 0 })
+})

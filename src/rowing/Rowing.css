@@ -55,10 +55,44 @@
   font-weight: 650;
 }
 
+.rowing-simulation[data-live="true"] {
+  color: var(--feedback-green-text);
+  background: var(--feedback-green-bg);
+}
+
+.rowing-simulation[data-warning="true"],
+.rowing-notice,
+.rowing-video-status[data-status="rate"] {
+  color: var(--caution-text);
+  background: var(--caution-bg);
+}
+
+.rowing-notice,
+.rowing-summary {
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin: 8px 0;
+}
+
+.rowing-summary {
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.rowing-summary h2 {
+  font-size: 1.1rem;
+  margin: 2px 0;
+}
+
 .rowing-tools button,
 .rowing-controls button {
   padding: 6px 10px;
   touch-action: manipulation;
+}
+
+.rowing-header button,
+.rowing-input button {
+  font-size: .875rem;
 }
 
 .rowing-tools input[hidden] {
@@ -66,10 +100,36 @@
 }
 
 .rowing-scene {
-  height: clamp(190px, 58dvh, 600px);
+  position: relative;
+  height: clamp(190px, 55dvh, 650px);
   overflow: hidden;
   border-radius: 12px;
   background: #14232a;
+}
+
+.rowing-scene[data-dragging="true"] span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border: 3px dashed white;
+  border-radius: inherit;
+  color: white;
+  background: #163329b8;
+  font-weight: 650;
+  pointer-events: none;
+}
+
+.rowing[data-quiet="true"] .rowing-scene {
+  height: calc(100dvh - 136px);
+}
+
+.rowing[data-quiet="true"] .rowing-controls {
+  justify-content: center;
+}
+
+.rowing[data-quiet="true"]:has(.rowing-controls:empty) .rowing-scene {
+  height: calc(100dvh - 80px);
 }
 
 .rowing-scene canvas,
@@ -81,6 +141,7 @@
 
 .rowing-scene canvas {
   object-fit: cover;
+  object-position: 50% 40%;
 }
 
 .rowing-scene video {
@@ -89,7 +150,7 @@
 
 .rowing-metrics {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr));
   gap: 6px;
   margin: 8px 0 0;
 }
@@ -112,7 +173,7 @@
 
 .rowing-metrics dd {
   margin: 0;
-  font-size: 1.3rem;
+  font-size: clamp(1.5rem, 2.6vw, 2.1rem);
   font-weight: 650;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
@@ -128,6 +189,7 @@
 
 .rowing-controls .rowing-stroke {
   min-width: clamp(96px, 22vw, 220px);
+  font-size: 1.125rem;
 }
 
 .rowing-controls p {
@@ -155,21 +217,90 @@
 }
 
 .rowing-instructions {
-  margin: 8px 0 0;
+  flex: 1 1 250px;
+  margin: 0;
   color: var(--muted);
   font-size: .85rem;
 }
 
+.rowing-input {
+  display: flex;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 10px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--divider);
+}
+
 .rowing-settings {
-  margin-top: 8px;
-  padding: 8px 10px;
+  margin-top: 6px;
+  padding: 0 12px;
   border-radius: 8px;
   background: var(--inset);
 }
 
 .rowing-settings summary {
+  padding-block: 10px;
+  min-height: 44px;
   cursor: pointer;
   font-weight: 650;
+}
+
+.rowing-settings[open] {
+  padding-bottom: 12px;
+}
+
+.rowing-settings p {
+  margin: 6px 0 10px;
+  color: var(--secondary-text);
+  font-size: .9rem;
+}
+
+.rowing-settings h3 {
+  margin-top: 12px;
+}
+
+.rowing-settings .rowing-tools label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 12px;
+  font-size: .9rem;
+}
+
+.rowing-settings .rowing-tools input {
+  margin: 0;
+  width: 6rem;
+}
+
+.rowing-settings .rowing-tools input[type="checkbox"] {
+  width: 1.25rem;
+}
+
+.rowing-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 6px;
+  margin-block: 8px;
+}
+
+.rowing-checks div {
+  background: var(--surface);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.rowing-checks dt {
+  color: var(--muted);
+  font-size: .825rem;
+}
+
+.rowing-checks dd {
+  margin: 2px 0 0;
+  font-size: .95rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
 }
 
 .rowing-tuning {
@@ -197,7 +328,16 @@
 
 @media (max-width: 520px) {
   .rowing-scene {
-    height: clamp(190px, 33dvh, 360px);
+    height: clamp(180px, 31dvh, 360px);
+  }
+
+  .rowing[data-quiet="true"] .rowing-scene {
+    max-height: calc(100dvh - 180px);
+  }
+
+  .rowing-tools button, .rowing-controls button {
+    padding-inline: 8px;
+    font-size: .85rem;
   }
 
   .rowing-metrics {
@@ -208,10 +348,51 @@
 @media (orientation: landscape) and (max-height: 480px) {
   .rowing-tools button,
   .rowing-controls button {
-    font-size: .9rem;
+    font-size: .81rem;
+    padding-inline: 7px;
+  }
+
+  .rowing-heading h1 {
+    font-size: 1.2rem;
+  }
+
+  .rowing-metrics {
+    grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  }
+
+  .rowing-metrics dd {
+    font-size: 1.3rem;
   }
 
   .rowing-scene {
-    height: max(140px, calc(100dvh - 200px));
+    height: max(120px, calc(100dvh - 242px));
+  }
+
+  .rowing-header {
+    gap: 4px;
+  }
+
+  .rowing[data-machine="true"] .rowing-metrics {
+    grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+    gap: 4px;
+  }
+
+  .rowing[data-machine="true"] .rowing-metrics > div {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 4px 6px;
+  }
+
+  .rowing[data-machine="true"] .rowing-metrics dt {
+    line-height: 1.15;
+  }
+
+  .rowing[data-machine="true"] .rowing-metrics dd {
+    font-size: 1.17rem;
+  }
+
+  .rowing[data-machine="true"] .rowing-metrics dd span {
+    font-size: .7rem;
   }
 }
