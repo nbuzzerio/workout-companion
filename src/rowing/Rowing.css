@@ -1,0 +1,217 @@
+.runner.rowing {
+  width: min(100%, 1280px);
+  padding: 12px clamp(10px, 2vw, 24px) 24px;
+  background: var(--page);
+}
+
+.rowing[data-display="expanded"],
+.rowing:fullscreen {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+}
+
+.rowing[data-display="expanded"] {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+}
+
+.rowing-header,
+.rowing-heading,
+.rowing-tools,
+.rowing-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rowing-header {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.rowing-heading {
+  gap: 8px;
+}
+
+.rowing-heading h1 {
+  margin: 0;
+  font-size: clamp(1.3rem, 3vw, 1.85rem);
+  line-height: 1.15;
+}
+
+.rowing-simulation {
+  padding: 2px 8px;
+  margin: 0;
+  border: 1px solid var(--demo-border);
+  border-radius: 999px;
+  background: var(--demo-bg);
+  font-size: .85rem;
+  font-weight: 650;
+}
+
+.rowing-tools button,
+.rowing-controls button {
+  padding: 6px 10px;
+  touch-action: manipulation;
+}
+
+.rowing-tools input[hidden] {
+  display: none;
+}
+
+.rowing-scene {
+  height: clamp(190px, 58dvh, 600px);
+  overflow: hidden;
+  border-radius: 12px;
+  background: #14232a;
+}
+
+.rowing-scene canvas,
+.rowing-scene video {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.rowing-scene canvas {
+  object-fit: cover;
+}
+
+.rowing-scene video {
+  object-fit: contain;
+}
+
+.rowing-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin: 8px 0 0;
+}
+
+.rowing-metrics[hidden] {
+  display: none;
+}
+
+.rowing-metrics > div {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.rowing-metrics dt {
+  color: var(--muted);
+  font-size: .8rem;
+}
+
+.rowing-metrics dd {
+  margin: 0;
+  font-size: 1.3rem;
+  font-weight: 650;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.rowing-metrics dd span {
+  font-size: .8rem;
+}
+
+.rowing-controls {
+  margin-top: 8px;
+}
+
+.rowing-controls .rowing-stroke {
+  min-width: clamp(96px, 22vw, 220px);
+}
+
+.rowing-controls p {
+  margin: 0 0 0 auto;
+  padding-inline: 6px;
+  color: var(--status-text);
+}
+
+.rowing-video-status {
+  margin: 6px 0 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--inset);
+  color: var(--text);
+}
+
+.rowing-video-status[data-status="error"],
+.rowing-video-status[data-status="blocked"] {
+  background: var(--caution-bg);
+  color: var(--caution-text);
+}
+
+.rowing-video-status:empty {
+  display: none;
+}
+
+.rowing-instructions {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: .85rem;
+}
+
+.rowing-settings {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--inset);
+}
+
+.rowing-settings summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.rowing-tuning {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 8px 20px;
+  margin: 12px 0;
+}
+
+.rowing-tuning label {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+}
+
+.rowing-tuning span {
+  font-variant-numeric: tabular-nums;
+}
+
+.rowing-tuning input {
+  grid-column: 1 / -1;
+  width: 100%;
+  padding: 0;
+}
+
+@media (max-width: 520px) {
+  .rowing-scene {
+    height: clamp(190px, 33dvh, 360px);
+  }
+
+  .rowing-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (orientation: landscape) and (max-height: 480px) {
+  .rowing-tools button,
+  .rowing-controls button {
+    font-size: .9rem;
+  }
+
+  .rowing-scene {
+    height: max(140px, calc(100dvh - 200px));
+  }
+}

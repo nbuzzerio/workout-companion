@@ -23,6 +23,7 @@ import { WeeklyPlanner } from './WeeklyPlanner'
 import { WeekReusePreview } from './WeekReusePreview'
 import { MuscleHeatmap } from './MuscleHeatmap'
 import { buildWeek, calendarWeekday, dayFor, formatDay, formatWeekRange, hasTargets, matchesWorkout, moveDate, selectDayPlan, weekdays, workoutStatus, type WeekReuseReview } from './weekly-planning'
+import { Rowing } from './rowing/Rowing'
 import './App.css'
 
 const defaultStore = new SessionStore()
@@ -90,9 +91,20 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   const [journalError, setJournalError] = useState('')
   const [editorDirty, setEditorDirty] = useState(false)
   const [confirmation, setConfirmation] = useState<{ message: string; onConfirm: () => void }>()
+  const [rowingOpen, setRowingOpen] = useState(false)
+  const rowingButton = useRef<HTMLButtonElement>(null)
+  const restoreRowingFocus = useRef(false)
   const saving = useRef(false)
   const session = draft?.session
   const { date } = selection
+  const rowingBlocked = Boolean(loading || busy || draft || dirty || recoveryError || activeEditor || editorDirty || confirmation)
+
+  useEffect(() => {
+    if (!rowingOpen && restoreRowingFocus.current) {
+      restoreRowingFocus.current = false
+      rowingButton.current?.focus()
+    }
+  }, [rowingOpen])
 
   const requestConfirmation: RequestConfirmation = (message, onConfirm) => setConfirmation({ message, onConfirm })
 
@@ -433,7 +445,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
       try { sessionStorage.setItem(journalPersonKey, id) } catch { /* Selection still applies in this tab. */ }
     }} />
 
-  return <main className={showSession ? 'runner runner-active' : 'runner'}>
+  return <><main className={showSession ? 'runner runner-active' : 'runner'} hidden={rowingOpen}>
     <header className="app-header">
       <div><p className="eyebrow">WORKOUT COMPANION / LOCAL TRAINING LOG</p><h1>One set at a time.</h1>{!showSession && <p>Your plan, your last lift, your next set.</p>}</div>
       <AppearanceSetting />
@@ -453,7 +465,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
           void saveEditor(async () => { await journalStore.remove(entry, journalEditor.scope); setMessage('Journal entry deleted.') })
         })
       }} />}
-    <PwaStatus canReload={!dirty && !editorDirty && !busy && !loading && !recoveryError} />
+    <PwaStatus canReload={!rowingOpen && !dirty && !editorDirty && !busy && !loading && !recoveryError} />
     {!showSession && !importing && editor?.kind !== 'reuse' && (session?.demo ?? plan?.demo) && <aside className="demo"><strong>DEMO workspace</strong><span>Practice sessions use sample data. To practice on another date, set Workout weekday to Monday.</span></aside>}
     {!editor && !draft && <WeeklyPlanner week={selectedWeek} selectedDate={date} today={currentDate}
       selectedWorkout={plan && { plan, status: planStatus }}
@@ -530,6 +542,9 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
                 } catch (error) { setError((error as Error).message) }
               }
             }}>{active ? 'Resume Workout' : 'Start Workout'}</button>}
+            {!draft && <button ref={rowingButton} type="button" disabled={rowingBlocked} onClick={() => {
+              if (!rowingBlocked && !saving.current) setRowingOpen(true)
+            }}>Rowing</button>}
             {!draft && <button className={!hasSets && !active ? 'primary' : undefined}
               disabled={!date || busy || loading || (!datePlan && Boolean(activeForDay || recoveryError))}
               onClick={() => datePlan ? openEditor({ kind: 'plan', plan: datePlan }) : scheduleWorkout(weeklyPlan)}>
@@ -578,6 +593,6 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
     {showSession && sessionDays}
     {!showSession && !editor && <footer className="save-status">{status}{error && <p role="alert">{error}</p>}</footer>}
     {!showSession && !editor && <MuscleHeatmap key={plan?.id} exercises={plan?.exercises} />}
-  </main>
+  </main>{rowingOpen && <Rowing onBack={() => { restoreRowingFocus.current = true; setRowingOpen(false) }} />}</>
 }
 export default App
