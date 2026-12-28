@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react'
 import { SessionStore } from './storage'
 import { assertDate, createPlan, demoPlan, formatSet, isStandardPerformance, plannedSets, sessionWeekday, validateSession, type PlanExercise, type Session, type Plan } from './workouts'
 import { draftKey, getGuide, guideSteps, readActual, recordSet, recoverLegacyDraft, setActual, startGuidedWorkout, type ResultCorrection, type WorkoutDraft } from './guided-workout'
@@ -11,6 +11,7 @@ import { useQuickNoteDrafts } from './quick-note-drafts'
 import { ExerciseProgression } from './ExerciseProgression'
 import { earlierWorkouts } from './exercise-progression'
 import { GoogleSheetsImport } from './GoogleSheetsImport'
+import { CopySessionForSheets } from './GoogleSheetsExport'
 import type { SheetsExercise } from './sheets-import'
 import { RecordedResultsEditor } from './RecordedResultsEditor'
 import { PwaStatus } from './PwaStatus'
@@ -95,6 +96,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   const rowingButton = useRef<HTMLButtonElement>(null)
   const restoreRowingFocus = useRef(false)
   const saving = useRef(false)
+  const historyId = useId()
   const session = draft?.session
   const { date } = selection
   const rowingBlocked = Boolean(loading || busy || draft || dirty || recoveryError || activeEditor || editorDirty || confirmation)
@@ -414,6 +416,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   const historyDate = showSession ? session?.date : historyPlan?.workoutDate ?? date
   const historyDemo = showSession ? session?.demo : historyPlan?.demo
   const history = earlierWorkouts(records, historyDate, historyDemo)
+  const savedSessions = records.filter(row => row.date === date)
   const sessionDays = <nav className="week" aria-label="Weekly day selector">{weekOrder.map(value => <button key={value} disabled={busy}
     aria-pressed={(previewWeekday ?? sessionDay) === value} onClick={() => setPreviewWeekday(value)}>{dayFor(value)}<small>{
     datePlans.some(plan => plan.weekday === value) ? 'Dated' : value === sessionDay ? 'Strength' : 'No plan'
@@ -581,10 +584,18 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
       {editor?.kind !== 'reuse' && <div className="day-sidebar">
         <aside className="history" aria-label="Saved sessions">
           <h2>On this device</h2><p>Saved workouts · {date}</p>
-          {records.filter(row => row.date === date).length === 0 && <p>No saved sessions for this date.</p>}
-          {records.filter(row => row.date === date).map(row => <button key={row.id} disabled={busy || dirty || loading || Boolean(editor) || (row.status === 'active' && Boolean(recoveryError))} onClick={() => reopen(row)}>
-            {row.demo ? 'DEMO ' : ''}{row.date} · {row.status}<small>Open saved workout · {row.id.slice(0, 8)}</small>
-          </button>)}
+          {savedSessions.length === 0 && <p>No saved sessions for this date.</p>}
+          {savedSessions.map((row, index) => {
+            const openId = `${historyId}-${index}`
+            const showCopy = !editor && row.status === 'completed' && !(showSession && session?.id === row.id)
+            return <div key={row.id} className="history-session" role="group" aria-labelledby={openId}>
+              <button type="button" id={openId} disabled={busy || dirty || loading || Boolean(editor) || (row.status === 'active' && Boolean(recoveryError))} onClick={() => reopen(row)}>
+                {row.demo ? 'DEMO ' : ''}{row.date} · {row.status}<small>Open saved workout · {row.id.slice(0, 8)}</small>
+              </button>
+              {showCopy && <CopySessionForSheets session={row} describedBy={openId}
+                day={dayFor(sessionWeekday(row, plans.find(plan => plan.id === row.planId)))} />}
+            </div>
+          })}
           {dirty && <p>Save your draft before opening another workout.</p>}
           <button disabled={busy || loading || Boolean(editor)} onClick={() => void refresh()}>Retry storage / refresh history</button>
         </aside>
