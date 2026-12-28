@@ -72,6 +72,19 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .history h2 { font-size: 1.1rem; }
 .history button { width: 100%; text-align: left; margin-bottom: 10px; font-size: .82rem; }
 .history p { color: var(--muted); }
+.history-session { display: flex; flex-wrap: wrap; align-items: start; column-gap: 6px; margin-bottom: 10px; }
+.history-session > button { width: auto; margin: 0; }
+.history-session > button:first-child { flex: 1 1 7rem; overflow-wrap: anywhere; }
+.history-copy { flex: none; padding-inline: 8px; }
+.history-copy[aria-disabled="true"] { cursor: wait; }
+.history-copy-feedback { width: 100%; min-width: 0; }
+.history-copy-feedback [role="status"]:not(:empty) { margin-top: 5px; color: var(--status-text); }
+.history-copy-feedback [role="alert"] { margin: 5px 0; color: var(--warning-text); }
+.history-copy-feedback textarea {
+  display: block; width: 100%; margin-top: 5px; padding: 8px 10px; resize: vertical;
+  border: 1px solid var(--control-border); border-radius: 8px;
+  background: var(--control-bg); color: var(--text); font: 1rem monospace;
+}
 .day-sidebar { display: grid; gap: 20px; min-width: 0; }
 .daily-journal { padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow-wrap: anywhere; }
 .daily-journal h2 { margin: 0; font-size: 1.1rem; }

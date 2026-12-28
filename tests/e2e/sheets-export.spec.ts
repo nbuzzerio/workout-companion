@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { appConfig } from '../../config/app.ts'
+import { restoreNewDatabase, validateRecoveryExport } from '../../scripts/recover-workout.mjs'
+import savedSessions from '../fixtures/saved-session-sheets.json' with { type: 'json' }
 import { confirmAction } from '../support/confirmation.ts'
 
 const headers = '.\tDate\tDay\tExercise\tTarget\tActual\tRIR\tMobility\tPain/Notes\tCoach Notes\tMuscle Targets'
@@ -97,4 +99,85 @@ test('previews and copies a completed workout, then re-exports it unchanged afte
   await expect(preview.getByRole('status')).toHaveText('Rows copied.')
   expect(await readClipboard()).toBe(rows)
   expect(await readHistory()).toBe(history)
+})
+
+test('copies each completed session directly from history after reload and offers selectable TSV on denial', async ({ page, context }, testInfo) => {
+  expect(validateRecoveryExport(savedSessions)).toMatchObject({ sessions: 3, journals: 1, missingPeople: [] })
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.clock.setFixedTime(new Date(2026, 10, 18, 12))
+  const setup = `${appConfig.basePath}prepare-saved-session-sheets`
+  await page.route(`**${setup}`, route => route.fulfill({ contentType: 'text/html', body: '<title>Prepare saved sessions</title>' }))
+  await page.goto(setup)
+  await page.evaluate(restoreNewDatabase, savedSessions)
+  await page.goto(appConfig.basePath)
+
+  const history = page.getByRole('complementary', { name: 'Saved sessions' })
+  const guided = history.getByRole('group', { name: /2026-11-18 · completed.*guided01/ })
+  const legacy = history.getByRole('group', { name: /2026-11-18 · completed.*legacy02/ })
+  const active = history.getByRole('group', { name: /2026-11-18 · active.*active03/ })
+  const copy = 'Copy for Sheets'
+  const guidedCopy = guided.getByRole('button', { name: copy, exact: true })
+  const legacyCopy = legacy.getByRole('button', { name: copy, exact: true })
+  const guidedTsv = [
+    ['CURRENT WEEK', date, 'Mon', 'Split Squat', '45 lb×10 per side | 50 lb×8 per side', '46 lb×9 per side | Skipped (Time limit)', '', '', '', "'=1+1", ''],
+    ['CURRENT WEEK', date, 'Mon', 'Wall Sit', '30 sec', '23 sec', '', '', '', '', ''],
+  ].map(row => row.join('\t')).join('\n')
+  const legacyTsv = ['CURRENT WEEK', date, 'Wed', 'Cable Row', '', 'P8×11', '', '', '', '', ''].join('\t')
+  const readClipboard = () => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, '\n'))
+
+  await expect(guidedCopy).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('region', { name: 'Workout plan' })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Daily journal' })).toContainText('Synthetic journal text for this date.')
+  await expect(history.getByRole('button', { name: copy, exact: true })).toHaveCount(2)
+  await expect(active.getByRole('button')).toHaveCount(1)
+  await expect(guidedCopy).toHaveAccessibleDescription(/2026-11-18 · completed.*guided01/)
+
+  await guidedCopy.click()
+  await expect(guided.getByRole('status')).toHaveText('Rows copied.')
+  await expect(legacy.getByRole('status')).toBeEmpty()
+  expect(await readClipboard()).toBe(guidedTsv)
+  await testInfo.attach('Desktop saved sessions after copy', { body: await history.screenshot(), contentType: 'image/png' })
+
+  await page.setViewportSize({ width: 320, height: 640 })
+  await legacyCopy.click()
+  await expect(legacy.getByRole('status')).toHaveText('Rows copied.')
+  expect(await readClipboard()).toBe(legacyTsv)
+  await expect(page.getByRole('region', { name: 'Workout plan' })).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, 'writeText', {
+      configurable: true,
+      value: async () => { throw new DOMException('Denied for this test', 'NotAllowedError') },
+    })
+  })
+  await guidedCopy.focus()
+  await guidedCopy.press('Enter')
+  await expect(guided.getByRole('alert')).toHaveText('Could not copy to the clipboard. Select and copy the TSV below.')
+  await expect(legacy.getByRole('alert')).toHaveCount(0)
+  const fallback = guided.getByRole('textbox', { name: 'TSV to copy manually' })
+  await expect(fallback).toHaveValue(guidedTsv)
+  await page.keyboard.press('Tab')
+  await expect(fallback).toBeFocused()
+  expect(await fallback.evaluate(node => {
+    const field = node as HTMLTextAreaElement
+    return [field.readOnly, field.selectionStart, field.selectionEnd]
+  })).toEqual([true, 0, guidedTsv.length])
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  expect(await readClipboard()).toBe(legacyTsv)
+  await testInfo.attach('320px saved sessions with selected TSV', { body: await history.screenshot(), contentType: 'image/png' })
+
+  await page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, 'writeText') })
+  await guidedCopy.click()
+  await expect(fallback).toHaveCount(0)
+  await expect(guided.getByRole('status')).toHaveText('Rows copied.')
+  expect(await readClipboard()).toBe(guidedTsv)
+
+  await guided.getByRole('button', { name: /Open saved workout/ }).click()
+  await expect(page.getByRole('button', { name: 'Export to Google Sheets' })).toBeVisible()
+  await expect(guidedCopy).toHaveCount(0)
+  await expect(legacyCopy).toBeVisible()
+  await page.getByRole('button', { name: 'Back to plan' }).click()
+  await expect(guidedCopy).toBeVisible()
 })

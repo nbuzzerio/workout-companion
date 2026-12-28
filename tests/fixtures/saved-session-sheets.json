@@ -1,0 +1,39 @@
+{
+  "formatVersion": 2,
+  "plans": [{ "version": 1, "id": "guided-plan", "name": "Synthetic Friday plan", "weekday": 5, "demo": false, "exercises": [] }],
+  "sessions": [
+    {
+      "version": 1, "id": "guided01", "planId": "guided-plan", "planWeekday": 1,
+      "date": "2026-11-18", "demo": false, "status": "completed", "revision": 1,
+      "exercises": [
+        { "id": "split-squat", "name": "Split Squat", "sets": [{ "kind": "weight", "pounds": 46, "reps": 9, "perSide": true }], "feedback": { "coachNotes": "=1+1" } },
+        { "id": "wall-sit", "name": "Wall Sit", "sets": [{ "kind": "hold", "seconds": 23 }] }
+      ],
+      "guidance": {
+        "source": "plan", "cursor": 3,
+        "sets": [
+          [
+            { "target": { "kind": "weight", "pounds": 45, "reps": 10, "perSide": true }, "outcome": { "status": "recorded", "actual": { "kind": "weight", "pounds": 46, "reps": 9, "perSide": true } } },
+            { "target": { "kind": "weight", "pounds": 50, "reps": 8, "perSide": true }, "outcome": { "status": "skipped", "reason": "Time limit" } }
+          ],
+          [{ "target": { "kind": "hold", "seconds": 30 }, "outcome": { "status": "recorded", "actual": { "kind": "hold", "seconds": 23 } } }]
+        ]
+      }
+    },
+    {
+      "version": 1, "id": "legacy02", "planId": "missing-plan",
+      "date": "2026-11-18", "demo": false, "status": "completed", "revision": 1,
+      "exercises": [{ "id": "cable-row", "name": "Cable Row", "sets": [{ "kind": "machine", "position": "P8", "reps": 11 }] }]
+    },
+    {
+      "version": 1, "id": "active03", "planId": "unfinished-plan", "planWeekday": 3,
+      "date": "2026-11-18", "demo": false, "status": "active", "revision": 1,
+      "exercises": [{ "id": "press", "name": "Unfinished Press", "sets": [{ "kind": "weight", "pounds": 20, "reps": 8 }] }]
+    }
+  ],
+  "journals": [{
+    "version": 1, "revision": "61473729-b83f-4bf2-bb8a-600e976883fe", "personId": "local",
+    "date": "2026-11-18", "notes": "Synthetic journal text for this date."
+  }],
+  "metadata": []
+}

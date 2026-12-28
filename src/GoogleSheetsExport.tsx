@@ -23,13 +23,12 @@ type CopyFeedback =
   | { state: 'copied'; withHeaders: boolean }
   | { state: 'failed'; tsv: string }
 
-function SheetsPreview({ session, day }: Props) {
+function useSheetsClipboard() {
   const [feedback, setFeedback] = useState<CopyFeedback>()
-  const heading = useId()
-  const rows = sheetsRows(session, day)
   const copying = feedback?.state === 'copying'
 
-  async function copy(withHeaders: boolean) {
+  async function copy(rows: readonly (readonly string[])[], withHeaders = false) {
+    if (copying) return
     const tsv = sheetsTsv(withHeaders ? [sheetsHeaders, ...rows] : rows)
     setFeedback({ state: 'copying' })
     try {
@@ -40,21 +39,48 @@ function SheetsPreview({ session, day }: Props) {
     }
   }
 
-  return <section className="sheets-preview" aria-labelledby={heading}>
-    <h3 id={heading}>Google Sheets preview</h3>
-    <p>Use Copy With Headers for a new sheet. Before using Copy Rows in an existing sheet, add Muscle Targets after Coach Notes.</p>
-    <div className="actions">
-      <button type="button" className="primary" disabled={copying || rows.length === 0} onClick={() => void copy(false)}>Copy Rows</button>
-      <button type="button" disabled={copying} onClick={() => void copy(true)}>Copy With Headers</button>
-    </div>
+  return { feedback, copying, copy }
+}
+
+function SheetsCopyFeedback({ feedback }: { feedback?: CopyFeedback }) {
+  return <>
     <div role="status">
-      {copying && 'Copying to clipboard…'}
+      {feedback?.state === 'copying' && 'Copying to clipboard…'}
       {feedback?.state === 'copied' && (feedback.withHeaders ? 'Rows and headers copied.' : 'Rows copied.')}
     </div>
     {feedback?.state === 'failed' && <>
       <p role="alert">Could not copy to the clipboard. Select and copy the TSV below.</p>
       <label>TSV to copy manually<textarea readOnly rows={4} value={feedback.tsv} onFocus={event => event.currentTarget.select()} /></label>
     </>}
+  </>
+}
+
+export function CopySessionForSheets({ session, day, describedBy }: Props & { describedBy: string }) {
+  const { feedback, copying, copy } = useSheetsClipboard()
+  const empty = session.exercises.length === 0
+  return <>
+    <button type="button" className="history-copy" aria-describedby={describedBy} aria-disabled={copying || undefined}
+      disabled={empty} onClick={() => void copy(sheetsRows(session, day))}>Copy for Sheets</button>
+    <div className="history-copy-feedback">
+      <SheetsCopyFeedback feedback={feedback} />
+      {empty && <p>No exercises to export.</p>}
+    </div>
+  </>
+}
+
+function SheetsPreview({ session, day }: Props) {
+  const { feedback, copying, copy } = useSheetsClipboard()
+  const heading = useId()
+  const rows = sheetsRows(session, day)
+
+  return <section className="sheets-preview" aria-labelledby={heading}>
+    <h3 id={heading}>Google Sheets preview</h3>
+    <p>Use Copy With Headers for a new sheet. Before using Copy Rows in an existing sheet, add Muscle Targets after Coach Notes.</p>
+    <div className="actions">
+      <button type="button" className="primary" disabled={copying || rows.length === 0} onClick={() => void copy(rows)}>Copy Rows</button>
+      <button type="button" disabled={copying} onClick={() => void copy(rows, true)}>Copy With Headers</button>
+    </div>
+    <SheetsCopyFeedback feedback={feedback} />
     {rows.length === 0 && <p>No exercises to export.</p>}
     <div className="sheets-table" role="region" aria-label="Export columns and rows" tabIndex={0}>
       <table aria-labelledby={heading}>
