@@ -1,7 +1,7 @@
 import { formatMuscleTargets, parseMuscleTargets } from './muscle-targets'
 import { sheetsHeaders, sheetsLegacyHeaders, sheetsMuscleHeaders, sheetsSetSeparator, sheetsWeekMarker, unescapeSheetsExportCell } from './sheets-export'
 import { weekdays } from './weekly-planning'
-import { assertDate, formatCompactSet, performanceSchema, type Exercise, type Performance, type Plan } from './workouts'
+import { assertDate, isStandardPerformance, performanceSchema, type Exercise, type Performance, type Plan } from './workouts'
 
 export interface SheetsExercise {
   name: string
@@ -74,24 +74,61 @@ function* readRows(input: string): Generator<SheetsRow> {
 }
 
 const quantity = String.raw`(\d+(?:\.\d+)?(?:e[+-]?\d+)?)`
-const holdTarget = new RegExp(`^${quantity} sec( per side)?$`, 'u')
-const weightTarget = new RegExp(`^${quantity} lb$`, 'u')
+const holdTarget = new RegExp(`^${quantity}\\s*sec(\\s+per\\s+side)?$`, 'iu')
+const weightTarget = new RegExp(`^${quantity}\\s*lbs?$`, 'iu')
 
-function readCompactTarget(value: string): Performance | undefined {
+// Keep the old lossless numeric check, independent of unit spelling and spacing.
+function exactNumber(text: string) {
+  const number = Number(text)
+  return String(number) === text ? number : NaN
+}
+
+function readMeasurement(value: string): Performance | undefined {
+  if (/[\r\n|]/u.test(value)) return
   const hold = holdTarget.exec(value)
-  if (hold) return { kind: 'hold', seconds: Number(hold[1]), ...(hold[2] && { perSide: true }) }
+  if (hold) return { kind: 'hold', seconds: exactNumber(hold[1]), ...(hold[2] && { perSide: true }) }
 
-  const match = /^(.+)×(\d+)( per side)?$/su.exec(value)
+  const match = /^(.+?)[×x]\s*(\d+)(\s+per\s+side)?$/iu.exec(value)
   if (!match) return
 
-  const [, load, repText, side] = match
-  const reps = Number(repText)
-  const perSide = side ? { perSide: true } : {}
+  const load = match[1].trimEnd()
+  const reps = exactNumber(match[2])
+  const perSide = match[3] ? { perSide: true } : {}
   const weight = weightTarget.exec(load)
-  if (weight) return { kind: 'weight', pounds: Number(weight[1]), reps, ...perSide }
-  if (/^P\d+$/u.test(load)) return { kind: 'machine', position: load, reps, ...perSide }
-  if (load === 'Bodyweight') return { kind: 'bodyweight', reps, ...perSide }
-  if (load.endsWith(' band')) return { kind: 'band', resistance: load.slice(0, -' band'.length), reps, ...perSide }
+  if (weight) return { kind: 'weight', pounds: exactNumber(weight[1]), reps, ...perSide }
+  const machine = /^P\s*(\d+)$/iu.exec(load)
+  if (machine) return { kind: 'machine', position: 'P' + machine[1], reps, ...perSide }
+  if (/^body\s*weight$/iu.test(load)) return { kind: 'bodyweight', reps, ...perSide }
+  const band = /^(.*\S)\s+band$/iu.exec(load)
+  if (band && !/\d\s*(?:lbs?\s*)?[×x]\s*\d/iu.test(band[1])) return { kind: 'band', resistance: band[1], reps, ...perSide }
+}
+
+function structuredTarget(value: string) {
+  const measurement = readMeasurement(value.trim())
+  if (!measurement) return
+  const target = performanceSchema.safeParse(measurement)
+  return target.success ? target.data : undefined
+}
+
+export function looksLikeWeight(value: string) {
+  return /^\s*[+\-\d.,][\d.,+\-\s]*(?:lbs?|kg)/iu.test(value)
+}
+
+// The editor offers a preview only. Never reinterpret saved sessions or actuals.
+export function recognizePlanTargets(plan: Plan): Plan | undefined {
+  const exercises = plan.exercises.map(exercise => {
+    const original = exercise.prescription
+    if (!original) return exercise
+    const prescription = original.flatMap(target => {
+      // Leave extended records intact if conversion would drop unknown fields.
+      if (target.kind !== 'freeform' || Object.keys(target).length !== 2) return [target]
+      const sets = target.value.split(sheetsSetSeparator).map(structuredTarget)
+      return sets.every(set => set !== undefined) ? sets : [target]
+    })
+    if (prescription.length > 100 || prescription.every((set, i) => set === original[i])) return exercise
+    return { ...exercise, prescription, sets: prescription.filter(isStandardPerformance) }
+  })
+  return exercises.some((exercise, i) => exercise !== plan.exercises[i]) ? { ...plan, exercises } : undefined
 }
 
 function withoutSkips(values: string[]): string[] {
@@ -127,10 +164,7 @@ function readPrescriptions(cell: string, actual = false): Performance[] {
   // A blank segment cannot be an exported set. Keep the full notation in that case.
   if (values.some(value => !value.trim())) return [{ kind: 'freeform', value: notation }]
 
-  return values.map(value => {
-    const target = performanceSchema.safeParse(readCompactTarget(value))
-    return target.success && formatCompactSet(target.data) === value ? target.data : { kind: 'freeform', value }
-  })
+  return values.map(value => structuredTarget(value) ?? { kind: 'freeform', value })
 }
 
 const sheetLayouts = [sheetsHeaders, sheetsMuscleHeaders, sheetsLegacyHeaders].flatMap(headers => [

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ExerciseFeedbackSummary } from './ExerciseFeedback'
 import { ExerciseInstructions } from './ExerciseInstructions'
 import { SheetsImportReference } from './SheetsImportReference'
-import { carrySavedExerciseDetails, parseSheetsSelection, type SheetsExercise, type SheetsWorkout } from './sheets-import'
+import { carrySavedExerciseDetails, looksLikeWeight, parseSheetsSelection, type SheetsExercise, type SheetsWorkout } from './sheets-import'
 import { reviewSheetsWeek, type SheetsOccurrence } from './sheets-week-import'
 import { formatMuscleTargets, readSavedMuscleTargets } from './muscle-targets'
 import { muscleIntensityLevels } from './muscle-diagram'
@@ -128,6 +128,7 @@ export function GoogleSheetsImport({ date, weekday, replacing, existingExercises
       {exercises && <>
         {!exercises.some(exercise => exercise.targets.length) && <p className="import-notice">Add at least one target during review to start this workout.</p>}
         <p role="status">{exercises.length} {exercises.length === 1 ? 'exercise' : 'exercises'} ready to review.</p>
+        <FreeformNotice exercises={exercises} />
         <ExercisePreview exercises={exercises} />
       </>}
       {week && workouts && <>
@@ -149,6 +150,7 @@ export function GoogleSheetsImport({ date, weekday, replacing, existingExercises
             {blocked && <p className="import-notice">{blocked}</p>}
             {saved.map(row => <p key={row.id}>{row.status === 'active' ? 'Active' : 'Completed'} · {plans.find(plan => plan.id === row.planId)?.name ?? row.exercises.map(exercise => exercise.name).join(', ')}</p>)}
             {exercises.length > 200 && <p className="import-notice">Copy at most 200 exercises for one workout.</p>}
+            <FreeformNotice exercises={exercises} />
             <details><summary>{exercises.map(row => row.name).join(' · ')}</summary><ExercisePreview exercises={exercises} /></details>
           </section>
         })}
@@ -171,12 +173,24 @@ export function GoogleSheetsImport({ date, weekday, replacing, existingExercises
   </>
 }
 
+function FreeformNotice({ exercises }: { exercises: SheetsExercise[] }) {
+  const textSets = exercises.flatMap(({ name, targets }) => targets.flatMap((target, index) =>
+    target.kind === 'freeform' ? [{ name, number: index + 1, value: target.value }] : []))
+  if (!textSets.length) return null
+  const suspect = textSets.find(set => looksLikeWeight(set.value))
+  return <p className={suspect ? 'import-notice' : 'editor-context'}>
+    {textSets.length === 1 ? '1 set uses a single text box.' : `${textSets.length} sets use a single text box each.`}
+    {suspect && <> Check {suspect.name}, set {suspect.number}. For separate weight and reps, use <code>21 lb x 10</code>.</>}
+  </p>
+}
+
 function ExercisePreview({ exercises }: { exercises: SheetsExercise[] }) {
   return <ul className="plan-preview">{exercises.map(({ name, targets, coachNotes, musclesSource, instructions }, index) => {
     const muscleTargets = formatMuscleTargets(readSavedMuscleTargets(musclesSource))
     return <li key={index}>
       <strong>{name}</strong>
-      {targets.length ? <ol>{targets.map((target, index) => <li key={index}>{formatSet(target)}{target.kind === 'freeform' && <small>Freeform text</small>}</li>)}</ol> : <span>No targets</span>}
+      {targets.length ? <ol>{targets.map((target, index) => <li key={index}>{formatSet(target)}
+        {target.kind === 'freeform' && <span>Freeform · one text box</span>}</li>)}</ol> : <span>No targets</span>}
       {muscleTargets && <span>Muscle targets: {muscleTargets}</span>}
       <ExerciseInstructions instructions={instructions} name={name} />
       {coachNotes && <ExerciseFeedbackSummary feedback={{ coachNotes }} />}

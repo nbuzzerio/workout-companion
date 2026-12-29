@@ -346,6 +346,86 @@ test('supervised export recovery preserves records and labels, refuses an existi
   } finally { await source.close(); await recovered.close(); await service?.close() }
 })
 
+test('only explicit save converts a synced freeform plan and its results round-trip through Sheets and sync', async ({ page, context, browser }, info) => {
+  const date = '2031-04-07'
+  const action = (name: string) => page.getByRole('button', { name, exact: true })
+  const runner = page.getByRole('region', { name: 'Current session' })
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.goto('./')
+  await connect(page)
+  await page.getByLabel('Workout date').fill(date)
+  await action('Import from Google Sheets').click()
+  const week = await readFile('tests/fixtures/leg-prescriptions.tsv', 'utf8')
+  await page.getByLabel('Paste Google Sheets cells').fill(week.split(/\r?\n/).slice(0, 2).join('\n'))
+  await action('Preview import').click()
+  await action('Review and edit exercises').click()
+  // Recreate the older importer's stored representation via the ordinary editor.
+  await page.getByLabel('Goblet squat set 1 target type').selectOption('freeform')
+  await page.getByLabel('Goblet squat set 1 performance').fill('21 lbx10')
+  await action('Confirm import').click()
+  await expect(page.getByText(/Workout plan imported/)).toBeVisible()
+  await expect.poll(() => pending(page)).toBe(0)
+  await page.reload()
+  await page.getByLabel('Workout date').fill(date)
+  const legacy = (await localState(page)).plans
+  expect(legacy).toContainEqual(expect.objectContaining({ workoutDate: date, exercises: [
+    expect.objectContaining({ prescription: [{ kind: 'freeform', value: '21 lbx10' }, { kind: 'weight', pounds: 25, reps: 8 }] }),
+  ] }))
+  await action('Edit this date').click()
+  await expect(page.getByText(/Recognized sets in freeform text/)).toBeVisible()
+  await expect(page.getByLabel('Goblet squat set 1 pounds')).toHaveValue('21')
+  await expect(page.getByLabel('Goblet squat set 1 reps')).toHaveValue('10')
+  await page.locator('.day-editor').screenshot({ path: info.outputPath('conversion.png') })
+  await action('Cancel').click()
+  expect(await localState(page)).toMatchObject({ plans: legacy, sessions: [], syncOutbox: [] })
+  await action('Edit this date').click()
+  await action('Save workout plan').click()
+  await expect(page.getByText('Workout plan saved.')).toBeVisible()
+  await expect.poll(() => pending(page)).toBe(0)
+  const plans = (await localState(page)).plans
+  expect(plans).not.toEqual(legacy)
+  await action('Start Workout').click()
+  await confirmAction(page, 'Save session')
+  await expect(page.getByText('Saved on this device.')).toBeVisible()
+  await expect.poll(() => pending(page)).toBe(0)
+  await retry(page)
+  await expect(page.locator('.sync-state')).toHaveText('Synced')
+  await expect(runner.getByRole('progressbar')).toHaveAttribute('value', '0')
+  await expect(runner.getByLabel('Goblet squat set 1 pounds')).toHaveValue('21')
+  await expect(runner.getByLabel('Goblet squat set 1 reps')).toHaveValue('10')
+  const checkpoint = (await localState(page)).sessions[0] as Session
+  expect(checkpoint.exercises[0].sets).toEqual([])
+  expect(checkpoint.guidance!.sets[0].every(set => !set.outcome)).toBe(true)
+  await action('Next Set').click()
+  await runner.getByLabel('Goblet squat set 2 pounds').fill('26.5')
+  await action('Review Workout').click()
+  await confirmAction(page, 'Finish Workout')
+  await expect(page.getByText('Saved and completed on this device.')).toBeVisible()
+  await expect.poll(() => pending(page)).toBe(0)
+  const completed = (await localState(page)).sessions
+  await action('Back to plan').click()
+  await action('Copy for Sheets').click()
+  await expect(page.getByText('Rows copied.')).toBeVisible()
+  const cells = (await page.evaluate(() => navigator.clipboard.readText())).trimEnd().split('\t')
+  expect(cells.slice(3, 6)).toEqual(['Goblet squat', '21 lb×10 | 25 lb×8', '21 lb×10 | 26.5 lb×8'])
+  expect(cells[11]).toBe('Keep your whole foot planted.')
+  for (const period of ['Day', 'Week']) {
+    await action('Export ' + period).click()
+    await action('Google Sheets (TSV)').click()
+    await expect(page.getByRole('dialog').getByRole('cell')).toHaveText(cells)
+    await action('Close').click()
+  }
+  const reader = await browser.newPage()
+  try {
+    await reader.goto('./')
+    await connect(reader)
+    await reader.getByLabel('Workout date').fill(date)
+    await reader.getByRole('button', { name: /2031-04-07.*completed/ }).click()
+    await expect(reader.getByRole('region', { name: 'Workout finished' })).toContainText('26.5 lb × 8')
+    expect(await localState(reader)).toMatchObject({ plans, sessions: completed, syncOutbox: [] })
+  } finally { await reader.close() }
+})
+
 test('a guided Thursday from the weekly example survives checkpoints, sync and Sheets export at 320px', async ({ page, context, browser }, info) => {
   const week = await readFile(new URL('../../docs/examples/weekly-workout.tsv', import.meta.url), 'utf8')
   const date = '2031-04-10'

@@ -13,7 +13,7 @@ import { ExerciseProgression } from './ExerciseProgression'
 import { earlierWorkouts } from './exercise-progression'
 import { GoogleSheetsImport } from './GoogleSheetsImport'
 import { CopySessionForSheets } from './GoogleSheetsExport'
-import type { SheetsExercise } from './sheets-import'
+import { recognizePlanTargets, type SheetsExercise } from './sheets-import'
 import { importedPlan, type SheetsOccurrence } from './sheets-week-import'
 import { RecordedResultsEditor } from './RecordedResultsEditor'
 import { PwaStatus } from './PwaStatus'
@@ -37,7 +37,8 @@ const weekOrder = [1, 2, 3, 4, 5, 6, 0] as const
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 type ImportDestination = { date: string; weekday: Plan['weekday']; previous?: Plan; source?: Plan }
-type Editor = { kind: 'plan'; plan: Plan } | { kind: 'schedule'; plan: Plan; template?: Plan } | { kind: 'results'; session: Session }
+type PlanEditor = { kind: 'plan'; plan: Plan; converted?: Plan }
+type Editor = PlanEditor | { kind: 'schedule'; plan: Plan; template?: Plan } | { kind: 'results'; session: Session }
   | ({ kind: 'journal' } & JournalContext)
   | { kind: 'move'; source: Plan; sourceDate: string }
   | ({ kind: 'sheets' } & ImportDestination) | { kind: 'import'; plan: Plan; previous?: Plan }
@@ -290,7 +291,10 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   }
 
   function openEditor(next: Editor) {
-    setEditor(next)
+    // Keep the saved plan as the comparison baseline while the user reviews the preview.
+    if (next.kind === 'plan' && !draft && !recoveryError && !records.some(row => row.planId === next.plan.id)) {
+      setEditor({ ...next, converted: recognizePlanTargets(next.plan) })
+    } else setEditor(next)
     setError('')
     setMessage('')
   }
@@ -320,9 +324,9 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
     } catch (error) { reportError((error as Error).message) }
   }
 
-  function savePlan(original: Plan, exercises: PlanExercise[]) {
+  function savePlan({ plan, converted }: PlanEditor, exercises: PlanExercise[]) {
     void saveEditor(async () => {
-      const saved = await store.savePlan(original, exercises)
+      const saved = await store.savePlan(plan, exercises, { requireUnstarted: Boolean(converted) })
       setPlans(plans => plans.map(plan => plan.id === saved.id ? saved : plan))
       setMessage('Workout plan saved.')
     })
@@ -537,8 +541,9 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
           : editor?.kind === 'import-week' ? <WorkoutPlanEditor {...editorActions} plans={editor.workouts.map(({ plan }) => plan)} history={history}
             heading="Review imported week" confirm="Confirm week import" context="Confirm to save all the reviewed workouts together."
             onSave={exercises => confirmWeekImport(editor.workouts, exercises)} />
-          : editor?.kind === 'plan' ? <DayWorkoutEditor {...editorActions} plan={editor.plan} weekday={dayFor(editor.plan.weekday)} history={history}
-          onSave={exercises => savePlan(editor.plan, exercises)} />
+          : editor?.kind === 'plan' ? <DayWorkoutEditor {...editorActions} plan={editor.converted ?? editor.plan}
+            converted={Boolean(editor.converted)} weekday={dayFor(editor.plan.weekday)} history={history}
+            onSave={exercises => savePlan(editor, exercises)} />
           : editor?.kind === 'schedule' ? <DayWorkoutEditor {...editorActions} plan={editor.plan} weekday={dayFor(editor.plan.weekday)} history={history}
             scheduling={editor.template ? 'override' : 'new'} onSave={exercises => saveScheduledWorkout(editor.plan, exercises, editor.template)} />
           : editor?.kind === 'results' ? <RecordedResultsEditor {...editorActions} session={editor.session}

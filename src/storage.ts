@@ -210,13 +210,25 @@ export class SessionStore {
       return saved
     })
   }
-  async savePlan(expected: Plan, exercises: PlanExercise[]): Promise<Plan> {
+  async savePlan(expected: Plan, exercises: PlanExercise[], { requireUnstarted = false } = {}): Promise<Plan> {
     const original = structuredClone(expected)
     const changes = structuredClone(exercises)
     return transaction(this.open, allStores, 'readwrite', async tx => {
       const object = tx.objectStore('plans')
       const prior = await request(object.get(original.id)) as Plan | undefined
       if (!prior || prior.version !== 1 || !same(prior, original)) throw new Error('Plan changed. Reopen the editor to load the latest plan.')
+      if (requireUnstarted) {
+        const key = keyOf('plan', prior.id)
+        const meta = await request(tx.objectStore('syncMeta').get(key)) as Meta | undefined
+        if (meta?.opaque || meta?.deleted || await request(tx.objectStore('syncConflicts').get(key))) {
+          throw new Error('Resolve the sync conflict for this plan before converting its targets.')
+        }
+        // A different tab or a sync download may have started this plan during review.
+        const sessions = await request(tx.objectStore('sessions').getAll()) as Session[]
+        if (globalThis.localStorage?.getItem(draftKey) || sessions.some(row => row.planId === prior.id)) {
+          throw new Error('A draft is open or this plan has already started. Reopen the editor to review the latest workout.')
+        }
+      }
       const saved = { ...prior, exercises: changes }
       if (!planSchema.safeParse(saved).success) throw new Error('Check the exercise names and planned targets.')
       if (same(prior, saved)) return prior

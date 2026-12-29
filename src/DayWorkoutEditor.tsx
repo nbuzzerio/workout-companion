@@ -54,6 +54,7 @@ interface Props extends EditorActions {
   importing?: boolean
   replacing?: boolean
   scheduling?: 'new' | 'override'
+  converted?: boolean
   onSave: (exercises: PlanExercise[]) => void
 }
 
@@ -75,13 +76,14 @@ export function DayWorkoutEditor({ plan, weekday, importing, replacing, scheduli
 
 interface PlanEditorProps extends EditorActions {
   plans: Plan[]
+  converted?: boolean
   heading: string
   confirm: string
   context: ReactNode
   onSave: (exercises: PlanExercise[][]) => void
 }
 
-export function WorkoutPlanEditor({ plans, history, busy, error, onChange, onError, onSave, onCancel, heading, confirm, context }: PlanEditorProps) {
+export function WorkoutPlanEditor({ plans, converted, history, busy, error, onChange, onError, onSave, onCancel, heading, confirm, context }: PlanEditorProps) {
   const [drafts, setDrafts] = useState(() => plans.map(draftExercises))
   const headingRef = useRef<HTMLHeadingElement>(null)
   useEffect(() => { headingRef.current?.focus() }, [])
@@ -98,6 +100,7 @@ export function WorkoutPlanEditor({ plans, history, busy, error, onChange, onErr
   }}>
     <h2 ref={headingRef} tabIndex={-1}>{heading}</h2>
     <p className="editor-context">{context}</p>
+    {converted && <p className="import-notice">Recognized sets in freeform text. Review the new fields, then save the plan to apply them. Cancel keeps the original text.</p>}
     <fieldset disabled={busy}>
       {plans.map((plan, index) => {
         const draft = drafts[index]

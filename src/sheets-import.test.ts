@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { recordFeedback, recordSet, skipSets, startGuidedWorkout } from './guided-workout'
 import { sheetsExportTsv, sheetsHeaders, sheetsLegacyHeaders, sheetsMuscleHeaders, sheetsRows, sheetsTsv } from './sheets-export'
-import { carrySavedExerciseDetails, parseSheetsSelection, parseSheetsWorkout, type SheetsExercise } from './sheets-import'
+import { carrySavedExerciseDetails, parseSheetsSelection, parseSheetsWorkout, recognizePlanTargets, type SheetsExercise } from './sheets-import'
 import { muscleIntensityLevels, muscleRegionIds } from './muscle-diagram'
 import { demoPlan, formatCompactSet, validateSession, type Plan } from './workouts'
 
@@ -69,6 +69,62 @@ const row = (name = 'DB Deadlift', target = '46 lb×10', rowDate = date, rowDay 
   ['CURRENT WEEK', rowDate, rowDay, name, target, '', '', '', '', '']
 
 const omitDate = (cells: readonly string[]) => cells.filter((_, index) => index !== 1)
+
+test.each([
+  ['21 lb×10', 21], ['21 lb × 10', 21], ['21 lbx10', 21], ['21 lb x 10', 21],
+  ['21 lbs x 10', 21], ['21lbsx10', 21], ['21 LB X 10', 21],
+  ['21.5 lb x 10', 21.5], ['21.5 lbs × 10', 21.5],
+] as const)('recognizes %s in both prescription sources and exports compact notation', (value, pounds) => {
+  const cells = row('Goblet squat', value)
+  cells[5] = 'Skipped | ' + value
+  const [exercise] = parseSheetsWorkout(sheetsTsv([cells])).exercises
+  const sets = [{ kind: 'weight', pounds, reps: 10 }]
+  expect(exercise.targets).toEqual(sets)
+  expect(exercise.actuals).toEqual(sets)
+  const workout = startGuidedWorkout(workoutPlan([exercise]), date)
+  expect(sheetsRows(workout, day)[0].slice(4, 6)).toEqual([`${pounds} lb×10`, ''])
+})
+
+test('recognizes mixed prescriptions in order without changing resistance labels or freeform text', () => {
+  const mixed = '21 lb x 10 | 25 lb x 8 | p09 X 12 PER SIDE | Bodyweight x 7 | Heavy Green BAND × 8 | 35SEC Per Side | Easy pace'
+  const [exercise] = parseSheetsWorkout(sheetsTsv([row('Leg circuit', mixed)])).exercises
+  expect(exercise.targets).toEqual([
+    { kind: 'weight', pounds: 21, reps: 10 }, { kind: 'weight', pounds: 25, reps: 8 },
+    { kind: 'machine', position: 'P09', reps: 12, perSide: true }, { kind: 'bodyweight', reps: 7 },
+    { kind: 'band', resistance: 'Heavy Green', reps: 8 }, { kind: 'hold', seconds: 35, perSide: true },
+    { kind: 'freeform', value: 'Easy pace' },
+  ])
+  expect(exercise.targets.map(formatCompactSet).join(' | ')).toBe('21 lb×10 | 25 lb×8 | P09×12 per side | Bodyweight×7 | Heavy Green band×8 | 35 sec per side | Easy pace')
+})
+
+test('accepts varied spacing and case on per-side weights, bodyweight, bands and machines', () => {
+  const value = '  21.5LBS X10 PER  SIDE | body weightX6 per SIDE | Extra light Bandx10 per side | p 12x 8  '
+  const [exercise] = parseSheetsWorkout(sheetsTsv([row('Circuit', value)])).exercises
+  expect(exercise.targets.map(formatCompactSet)).toEqual([
+    '21.5 lb×10 per side', 'Bodyweight×6 per side', 'Extra light band×10 per side', 'P12×8',
+  ])
+})
+
+test('keeps extended freeform records and over-limit conversions intact', () => {
+  const extended = { kind: 'freeform', value: '21 lb x 10', extra: 'Retain this' } as const
+  const overLimit = Array(101).fill('21lbsx10').join(' | ')
+  const plan = workoutPlan([{ name: 'Squat', targets: [extended, { kind: 'freeform', value: overLimit }] }])
+  expect(recognizePlanTargets(plan)).toBeUndefined()
+  expect(plan.exercises[0].prescription).toEqual([extended, { kind: 'freeform', value: overLimit }])
+  expect(recognizePlanTargets(workoutPlan([{ name: 'Squat', targets: [extended] }]))).toBeUndefined()
+})
+
+test('keeps malformed, ambiguous and unsupported prescriptions verbatim', () => {
+  for (const value of [
+    '21..5 lb x 10', '21,5 lb x 10', '21 lb x -1', '-21 lb x 8', '21 lb x 10.5', '21 lb x',
+    '1e400 lb x 8', '21 lb x 9007199254740993', '021 lb x 10', '21 lb x 010', '21.50 lb x 10',
+    '21 kg x 10', 'P9A x 10', 'P x 10', 'band x 12', '3x8', '21 x 10', '21 lb x 8-12',
+    '21 lb x 10|25 lb x 8', '21 lb x 10 | ', '21 lb x 10 + Red band x 8', 'Use 21 lb x 10 slowly', '21 lb x 10 per leg', '  Easy pace  ',
+  ]) {
+    expect(parseSheetsWorkout(sheetsTsv([row('Squat', value)])).exercises[0].targets, value)
+      .toEqual([{ kind: 'freeform', value }])
+  }
+})
 
 test.each([false, true])('supports all six column layouts with headers=%s', withHeaders => {
   for (const headers of [sheetsLegacyHeaders, sheetsMuscleHeaders, sheetsHeaders]) {

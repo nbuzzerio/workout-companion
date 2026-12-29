@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
+import legWeek from '../tests/fixtures/leg-prescriptions.tsv?raw'
 import App from './App'
 import { draftKey, startGuidedWorkout, type WorkoutDraft } from './guided-workout'
 import { sheetsHeaders, sheetsLegacyHeaders, sheetsTsv } from './sheets-export'
@@ -47,6 +48,60 @@ function reviewSheet(carryNotes = false) {
   if (carryNotes) fireEvent.click(screen.getByRole('checkbox', { name: 'Carry forward Coach Notes' }))
   click('Review and edit exercises')
 }
+
+test('daily preview flags a likely typo only for the selected source and keeps genuine text', async () => {
+  const store = workoutStore()
+  render(<App store={store} />)
+  await selectDateAndDay('1', '2031-04-07')
+  click(importAction)
+  change('Paste Google Sheets cells', sheetsTsv([sheetsHeaders, [
+    'CURRENT WEEK', '', 'Mon', 'Squat', '21 lb x ten | Easy pace', '21lbsx10 | Easy pace', '', '', '', '', '', '21 lb x 10 if comfortable.',
+  ]]))
+  click('Preview import')
+  expect(screen.getByText(/Check Squat, set 1/).textContent).toContain('21 lb x 10')
+  expect(screen.getAllByText('Freeform · one text box')).toHaveLength(2)
+  fireEvent.click(screen.getByRole('radio', { name: 'Use Actual values' }))
+  expect(screen.queryByText(/Check Squat/)).toBeNull()
+  expect(screen.getByText('1 set uses a single text box.')).toBeDefined()
+  click('Review and edit exercises')
+  expect(valueOf('Squat set 1 pounds')).toBe('21')
+  expect(valueOf('Squat set 1 reps')).toBe('10')
+  expect(valueOf('Squat set 2 performance')).toBe('Easy pace')
+  expect(valueOf('Exercise Instructions for Squat')).toBe('21 lb x 10 if comfortable.')
+})
+
+test('reviews and saves flexible prescriptions for all seven days with no extra confirmation', async () => {
+  const store = workoutStore()
+  render(<App store={store} />)
+  await selectDateAndDay('1', '2031-04-07')
+  click(importAction)
+  change('Paste Google Sheets cells', legWeek)
+  click('Preview import')
+  expect(screen.getByText(/Check Circuit, set 2/).closest('details')).toBeNull()
+  click('Review and edit exercises')
+  for (const name of ['Goblet squat', 'Step up', 'Deadlift', 'Calf raise', 'Lunge']) {
+    for (const number of [1, 2]) {
+      const heavier = name === 'Goblet squat' && number === 2
+      expect(valueOf(`${name} set ${number} pounds`)).toBe(heavier ? '25' : name === 'Lunge' ? '21.5' : '21')
+      expect(valueOf(`${name} set ${number} reps`)).toBe(heavier ? '8' : '10')
+    }
+  }
+  expect(valueOf('Leg extension set 1 machine position')).toBe('P9')
+  expect(valueOf('Leg extension set 2 reps per side')).toBe('8')
+  click('Confirm week import')
+  await screen.findByText('Imported 7 workout plans.')
+  const plans = (await store.plans()).filter(plan => plan.workoutDate)
+  expect(plans).toHaveLength(7)
+  const circuit = plans.find(plan => plan.weekday === 0)!.exercises[0]
+  expect(circuit.instructions).toBe('Use 21 lb x 10 as a guide only.')
+  expect(plannedSets(circuit)).toEqual(['3x8', '21 lb x ten', 'Easy pace'].map(value => ({ kind: 'freeform', value })))
+  click('Start Workout')
+  expect(valueOf('Goblet squat set 1 pounds')).toBe('21')
+  expect(screen.getByRole('progressbar').getAttribute('value')).toBe('0')
+  click('Next Set')
+  expect(valueOf('Goblet squat set 2 reps')).toBe('8')
+  expect(screen.getByRole('progressbar').getAttribute('value')).toBe('1')
+})
 
 test('validates paste, previews the destination and targets, and saves edits only on confirmation', async () => {
   const store = workoutStore()

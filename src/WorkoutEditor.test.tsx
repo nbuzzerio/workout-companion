@@ -3,10 +3,12 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { request, transaction } from './database'
-import { draftKey } from './guided-workout'
+import { draftKey, startGuidedWorkout } from './guided-workout'
 import { openDatabase, SessionStore } from './storage'
+import { keyOf } from './sync'
+import { SyncStore } from './sync-store'
 import { readTrainingReport } from './training-report-store'
-import { demoPlan, plannedSets, type Plan, type Session } from './workouts'
+import { createPlan, createSession, demoPlan, plannedSets, type Plan, type Session } from './workouts'
 
 beforeEach(() => vi.setSystemTime(new Date(2026, 10, 23, 12)))
 afterEach(() => { cleanup(); localStorage.clear(); vi.useRealTimers(); vi.restoreAllMocks() })
@@ -25,6 +27,81 @@ const editDay = 'Edit recurring workout'
 async function ready(name: string | RegExp) {
   await waitFor(() => expect(button(name).disabled).toBe(false))
 }
+
+const monday = '2026-11-23'
+function legacyLegPlan() {
+  return createPlan({ name: 'Legs', weekday: 1, workoutDate: monday, demo: false, exercises: [{
+    id: 'squat', name: 'Squat', instructions: 'Keep your whole foot planted.', sets: [],
+    prescription: ['21 lbx10 | 25 lb x 8', 'Slow descent', '21 lb x ?', '21 lb x 10 | Easy'].map(value => ({ kind: 'freeform', value })),
+  }] })
+}
+
+test('recognizes old freeform sets in the editor only and applies them on explicit save', async () => {
+  const store = workoutStore()
+  const plan = await store.saveImportedPlan(legacyLegPlan())
+  render(<App store={store} />)
+  await ready('Edit this date')
+  const sync = new SyncStore(store.open)
+  const before = await sync.batch()
+  click('Edit this date')
+  expect(screen.getByText(/Recognized sets in freeform text/)).toBeDefined()
+  expect(valueOf('Squat set 1 pounds')).toBe('21')
+  expect(valueOf('Squat set 2 reps')).toBe('8')
+  expect(valueOf('Squat set 3 performance')).toBe('Slow descent')
+  expect(valueOf('Squat set 4 performance')).toBe('21 lb x ?')
+  expect(valueOf('Squat set 5 performance')).toBe('21 lb x 10 | Easy')
+  click('Cancel')
+  expect(await store.plans()).toContainEqual(plan)
+  expect(await sync.batch()).toEqual(before)
+  click('Edit this date')
+  change('Squat set 2 pounds', '26')
+  click('Save workout plan')
+  await screen.findByText('Workout plan saved.')
+  const sets = [{ kind: 'weight', pounds: 21, reps: 10 }, { kind: 'weight', pounds: 26, reps: 8 }]
+  expect(await store.plans()).toContainEqual({ ...plan, exercises: [{
+    ...plan.exercises[0], sets, prescription: [...sets, ...plannedSets(plan.exercises[0]).slice(1)],
+  }] })
+  expect(await store.list()).toEqual([])
+  click('Start Workout')
+  expect(valueOf('Squat set 1 pounds')).toBe('21')
+  expect(valueOf('Squat set 1 reps')).toBe('10')
+})
+
+test.each(['active', 'completed'])('does not reinterpret an existing plan with a %s session', async status => {
+  const store = workoutStore()
+  const plan = await store.saveImportedPlan(legacyLegPlan())
+  const saved = status === 'active' ? await store.save(startGuidedWorkout(plan, monday)) : await store.complete(createSession(plan, monday))
+  render(<App store={store} />)
+  await ready('Edit this date')
+  click('Edit this date')
+  expect(screen.queryByText(/Recognized sets/)).toBeNull()
+  expect(valueOf('Squat set 1 performance')).toBe('21 lbx10 | 25 lb x 8')
+  click('Save workout plan')
+  await screen.findByText('Workout plan saved.')
+  expect(await store.plans()).toContainEqual(plan)
+  expect(await store.list()).toEqual([saved])
+})
+
+test.each(['session', 'draft', 'sync conflict'])('blocks conversion if a %s appears during review', async reason => {
+  const store = workoutStore()
+  const plan = await store.saveImportedPlan(legacyLegPlan())
+  render(<App store={store} />)
+  await ready('Edit this date')
+  click('Edit this date')
+  const session = startGuidedWorkout(plan, monday)
+  if (reason === 'session') await store.save(session)
+  if (reason === 'draft') localStorage.setItem(draftKey, JSON.stringify({ session }))
+  if (reason === 'sync conflict') {
+    await transaction(store.open, ['syncConflicts'], 'readwrite', tx =>
+      request(tx.objectStore('syncConflicts').add({ id: keyOf('plan', plan.id) })))
+  }
+  const sync = new SyncStore(store.open)
+  const before = await sync.view()
+  click('Save workout plan')
+  await screen.findByText(reason === 'sync conflict' ? /Resolve the sync conflict/ : /plan has already started/)
+  expect(await sync.view()).toEqual(before)
+  if (reason === 'draft') expect(localStorage.getItem(draftKey)).toBe(JSON.stringify({ session }))
+})
 
 test('bulk edits a weekly day and reloads typed and freeform targets without creating history', async () => {
   const store = workoutStore()
