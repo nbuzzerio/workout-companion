@@ -68,6 +68,51 @@ export function setActual(step: Guidance['sets'][number][number]) {
   return step.prefillSource !== 'copied' && step.outcome?.status === 'recorded' ? step.outcome.actual : undefined
 }
 
+export function guidedActualEntry(draft: WorkoutDraft, step: Guidance['sets'][number][number]) {
+  const recorded = setActual(step)
+  const target = step.target
+  const eligible = draft.session.guidance?.source === 'plan' && !step.prefillSource && !step.outcome
+    && (target.kind === 'weight' || target.kind === 'machine') && performanceSchema.safeParse(target).success
+  const suggested = eligible && (!draft.session.actualsStartEmpty || draft.suggestDatedActuals === true)
+  return {
+    performance: recorded ?? target,
+    initiallyEmpty: !recorded && Boolean(draft.session.actualsStartEmpty) && !suggested,
+    recorded: Boolean(recorded),
+    suggested,
+  }
+}
+
+export function navigateDraft(draft: WorkoutDraft, session: Session): WorkoutDraft {
+  const from = getGuide(draft.session).cursor
+  const to = getGuide(session).cursor
+  const parkedFields = { ...draft.parkedFields }
+  if (to < from && draft.fields) parkedFields[from] = draft.fields
+  // Advancing consumes the confirmed or skipped edits, including a whole skipped exercise.
+  for (let cursor = from; cursor < to; cursor++) delete parkedFields[cursor]
+  const fields = parkedFields[to]
+  delete parkedFields[to]
+  return {
+    session,
+    ...(draft.suggestDatedActuals && { suggestDatedActuals: true }),
+    ...(fields && { fields }),
+    ...(Object.keys(parkedFields).length > 0 && { parkedFields }),
+  }
+}
+
+export function upcomingExercises(guide: Guidance, current: { exerciseIndex: number; setIndex: number }) {
+  let exerciseNumber = 0
+  return guide.sets.flatMap((sets, exerciseIndex) => {
+    if (!sets.length) return []
+    exerciseNumber++
+    if (exerciseIndex < current.exerciseIndex) return []
+
+    const firstSet = exerciseIndex === current.exerciseIndex ? current.setIndex + 1 : 0
+    const remaining = sets.slice(firstSet).flatMap((set, offset) =>
+      set.outcome?.status === 'skipped' || setActual(set) ? [] : [{ number: firstSet + offset + 1, target: set.target }])
+    return remaining.length ? [{ exerciseIndex, exerciseNumber, sets: remaining }] : []
+  })
+}
+
 function applyGuide(session: Session, guidance: Guidance): Session {
   if (session.status === 'completed') throw new Error('Completed history is read-only.')
   // Project only recorded, server-compatible measurements into the version 1
@@ -210,4 +255,7 @@ export const draftKey = 'workout-companion-draft-v1'
 export interface WorkoutDraft {
   session: Session
   fields?: Record<string, string>
+  parkedFields?: Record<number, Record<string, string>>
+  // Local to a newly started workout. An existing saved session still uses its entry defaults.
+  suggestDatedActuals?: true
 }

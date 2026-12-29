@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react'
 import { SessionStore } from './storage'
 import { assertDate, createPlan, demoPlan, formatSet, plannedSets, sessionWeekday, validateSession, type PlanExercise, type Session, type Plan } from './workouts'
-import { draftKey, getGuide, guideSteps, readActual, recordSet, recoverLegacyDraft, setActual, startGuidedWorkout, type ResultCorrection, type WorkoutDraft } from './guided-workout'
+import { draftKey, getGuide, guidedActualEntry, guideSteps, readActual, recordSet, recoverLegacyDraft, startGuidedWorkout, type ResultCorrection, type WorkoutDraft } from './guided-workout'
 import { GuidedWorkout } from './GuidedWorkout'
 import { DayWorkoutEditor, WorkoutPlanEditor } from './DayWorkoutEditor'
 import { ExerciseInstructions } from './ExerciseInstructions'
@@ -53,10 +53,16 @@ function readRecovery(): { draft?: WorkoutDraft; error: string } {
     const draft: WorkoutDraft = legacy ? { session: data } : data
     validateSession(draft.session)
     if (legacy) draft.session = recoverLegacyDraft(draft.session)
-    const fields = draft.fields
-    if (fields !== undefined && (!fields || typeof fields !== 'object' || Array.isArray(fields)
-      || Object.values(fields).some(value => typeof value !== 'string')
-      || !guideSteps(getGuide(draft.session))[getGuide(draft.session).cursor])) throw new Error('Invalid set editor.')
+    const guide = getGuide(draft.session)
+    const count = guideSteps(guide).length
+    const validFields = (fields: unknown) => fields && typeof fields === 'object' && !Array.isArray(fields)
+      && Object.values(fields).every(value => typeof value === 'string')
+    if (draft.suggestDatedActuals !== undefined && draft.suggestDatedActuals !== true) throw new Error('Invalid entry defaults.')
+    if (draft.fields !== undefined && (!validFields(draft.fields) || guide.cursor >= count)) throw new Error('Invalid set editor.')
+    const parked = draft.parkedFields
+    if (parked !== undefined && (!parked || typeof parked !== 'object' || Array.isArray(parked)
+      || Object.entries(parked).some(([cursor, fields]) => !/^[1-9]\d*$/.test(cursor)
+        || Number(cursor) <= guide.cursor || Number(cursor) >= count || !validFields(fields)))) throw new Error('Invalid set editor.')
     return { draft, error: '' }
   } catch {
     return { error: 'Draft recovery unavailable. Existing draft data was retained.' }
@@ -116,24 +122,36 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
 
   const requestConfirmation: RequestConfirmation = (message, onConfirm) => setConfirmation({ message, onConfirm })
 
-  function restore(recovered: WorkoutDraft, rows: Session[]) {
-    const saved = committedDraft(recovered, rows)
-    const restored = saved ?? recovered.session
-    setDraft(saved ? { session: saved } : recovered)
-    setSelection({ date: restored.date, planId: restored.planId })
-    setPreviewWeekday(undefined)
-    setDirty(!saved)
-    setMessage(saved ? 'Reopened saved workout.' : 'Recovered draft on this device.')
-    if (saved) {
-      try { localStorage.removeItem(draftKey) }
-      catch { setError('The saved workout is available. The recovery draft could not be cleared.') }
+  function restore(draft: WorkoutDraft, saved: Session | undefined, saveMessage?: string) {
+    const next = saved ? { ...draft, session: saved } : draft
+    const hasEdits = Boolean(next.fields || next.parkedFields)
+    setDraft(next)
+    setDirty(!saved || hasEdits)
+    if (!saveMessage) {
+      setSelection({ date: next.session.date, planId: next.session.planId })
+      setPreviewWeekday(undefined)
+    }
+    setMessage(saveMessage ?? (saved ? 'Reopened saved workout.' : 'Recovered draft on this device.'))
+    if (!saved) return
+    // Only the session was saved. Edits parked on other sets still need local recovery.
+    try {
+      if (hasEdits) localStorage.setItem(draftKey, JSON.stringify(next))
+      else localStorage.removeItem(draftKey)
+    } catch {
+      setError(hasEdits ? 'History saved. Keep this page open to retain your remaining edits.'
+        : 'History saved. The recovery draft could not be cleared.')
     }
   }
 
   const refreshOpenSession = useEffectEvent((rows: Session[]) => {
     if (!dirty && !busy) setDraft(current => {
-      const saved = current && rows.find(row => row.id === current.session.id)
-      return saved ? { session: saved } : undefined
+      if (!current) return
+      const saved = rows.find(row => row.id === current.session.id)
+      if (!saved) return
+      // A storage notification updates the open workout. Only an explicit reopen
+      // should reset its local entry defaults while the session is still active.
+      return saved.status === 'active' && current.session.status === 'active'
+        ? { ...current, session: saved } : { session: saved }
     })
   })
 
@@ -168,7 +186,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
           setRecords(rows)
           setPlans(savedPlans)
           const recovered = initialRecovery.draft
-          if (recovered) restore(recovered, rows)
+          if (recovered) restore(recovered, committedDraft(recovered, rows))
         }
       } catch (error) {
         if (active) setError(`Storage unavailable: ${(error as Error).message} Retry when ready.`)
@@ -200,7 +218,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
       const next = readRecovery()
       setRecoveryError(next.error)
       setError(next.error)
-      if (next.draft && !session) restore(next.draft, rows)
+      if (next.draft && !session) restore(next.draft, committedDraft(next.draft, rows))
     } catch (error) {
       setError(`Storage unavailable: ${(error as Error).message} Your current edits remain on screen.`)
     } finally { setBusy(false) }
@@ -208,39 +226,42 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
 
   function persist(complete: boolean) {
     if (!draft || saving.current) return
-    let prepared = draft.session
+    let prepared = draft
+    let saveQuestion = 'Save this session on this device?'
     try {
       if (draft.fields) {
-        const guide = getGuide(prepared)
+        const guide = getGuide(draft.session)
         const current = guideSteps(guide)[guide.cursor]
-        const actual = setActual(current)
-        prepared = recordSet(prepared, readActual(actual ?? current.target, draft.fields, prepared.actualsStartEmpty && !actual), false)
+        if (current.outcome?.status !== 'skipped') {
+          const { performance, initiallyEmpty, suggested } = guidedActualEntry(draft, current)
+          const actual = readActual(performance, draft.fields, initiallyEmpty)
+          // Saving an edited set already confirms it. Make that explicit when
+          // the user may have left part of a new dated suggestion unchanged.
+          if (suggested && draft.suggestDatedActuals) saveQuestion = `Record ${formatSet(actual)} for this set and save this session on this device?`
+          prepared = { ...draft, fields: undefined, session: recordSet(draft.session, actual, false) }
+        }
       }
     } catch (error) { setError((error as Error).message); return }
-    const bytes = syncRecordBytes({ ...prepared, status: complete ? 'completed' : 'active', revision: prepared.revision + 1 })
+    const bytes = syncRecordBytes({ ...prepared.session, status: complete ? 'completed' : 'active', revision: prepared.session.revision + 1 })
     const question = bytes > syncRecordByteLimit
       ? `This workout is ${bytes - syncRecordByteLimit} bytes over the 65,536-byte sync limit. Cancel to keep the draft and shorten notes, or confirm to ${complete ? 'finish and ' : ''}save everything on this device only. It cannot sync until corrected.`
-      : complete ? 'Finish and save this workout?' : 'Save this session on this device?'
+      : complete ? 'Finish and save this workout?' : saveQuestion
     requestConfirmation(question, () => {
       if (saving.current) return
-      if (prepared !== draft.session) keepDraft({ session: prepared })
+      if (prepared !== draft) keepDraft(prepared)
       void saveSession(prepared, complete, bytes > syncRecordByteLimit)
     })
   }
 
-  async function saveSession(prepared: Session, complete: boolean, allowOversizedLocalSave: boolean) {
+  async function saveSession(prepared: WorkoutDraft, complete: boolean, allowOversizedLocalSave: boolean) {
     saving.current = true
     setBusy(true)
     setError('')
     setMessage('Saving…')
     try {
-      const saved = await (complete ? store.complete(prepared, allowOversizedLocalSave) : store.save(prepared, allowOversizedLocalSave))
-      setDraft({ session: saved })
-      setDirty(false)
+      const saved = await (complete ? store.complete(prepared.session, allowOversizedLocalSave) : store.save(prepared.session, allowOversizedLocalSave))
+      restore(prepared, saved, complete ? 'Saved and completed on this device.' : 'Saved on this device.')
       setRecords(rows => [saved, ...rows.filter(row => row.id !== saved.id)].sort((a, b) => b.date.localeCompare(a.date)))
-      setMessage(complete ? 'Saved and completed on this device.' : 'Saved on this device.')
-      try { localStorage.removeItem(draftKey) }
-      catch { setError('History saved. The recovery draft could not be cleared.') }
     } catch (error) {
       setMessage('Save failed. Your progress is still open.')
       setError(`Save failed: ${(error as Error).message}`)
@@ -576,7 +597,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
                   validateSession(next)
                   setSelection({ ...selection, planId: plan.id })
                   setPreviewWeekday(undefined)
-                  keepDraft({ session: next })
+                  keepDraft({ session: next, ...(next.actualsStartEmpty && { suggestDatedActuals: true }) })
                 } catch (error) { setError((error as Error).message) }
               }
             }}>{active ? 'Resume Workout' : 'Start Workout'}</button>}

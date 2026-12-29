@@ -1,8 +1,9 @@
 import { chromium, expect, test, type Page } from '@playwright/test'
 import { startRecoveryServer } from '../../scripts/recover-workout.mjs'
-import { mkdir, mkdtemp } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
-import { demoPlan } from '../../src/workouts.ts'
+import { draftKey } from '../../src/guided-workout.ts'
+import { demoPlan, type Session } from '../../src/workouts.ts'
 import { fixture, password, type Fixture } from '../support/local-service.mjs'
 import { confirmAction } from '../support/confirmation.ts'
 let service: Fixture
@@ -343,6 +344,135 @@ test('supervised export recovery preserves records and labels, refuses an existi
     // Source history is never read/written by the recovery server itself.
     expect((await localState(page)).sessions).toEqual(original.sessions)
   } finally { await source.close(); await recovered.close(); await service?.close() }
+})
+
+test('a guided Thursday from the weekly example survives checkpoints, sync and Sheets export at 320px', async ({ page, context, browser }, info) => {
+  const week = await readFile(new URL('../../docs/examples/weekly-workout.tsv', import.meta.url), 'utf8')
+  const date = '2031-04-10'
+  const action = (name: string) => page.getByRole('button', { name, exact: true })
+  const runner = page.getByRole('region', { name: 'Current session' })
+  const progress = runner.getByRole('progressbar')
+  const draft = () => page.evaluate(key => localStorage.getItem(key), draftKey)
+  const capture = async (name: string) => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await runner.screenshot({ path: info.outputPath(name + '.png') })
+  }
+  const checkpoint = async () => {
+    await confirmAction(page, 'Save session')
+    await expect(page.getByText('Saved on this device.')).toBeVisible()
+    await expect.poll(() => pending(page)).toBe(0)
+    await page.evaluate(() => {
+      for (let i = 0; i < 2; i++) window.dispatchEvent(new CustomEvent('workout-storage', { detail: { type: 'refresh' } }))
+    })
+    const exchange = page.waitForResponse(response => response.url().endsWith('/exchange') && response.ok())
+    await retry(page)
+    await exchange
+    await expect(page.locator('.sync-state')).toHaveText('Synced')
+    expect(await draft()).toBeNull()
+    return (await localState(page)).sessions[0] as Session
+  }
+
+  await page.setViewportSize({ width: 320, height: 740 })
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.goto('/apps/workout/')
+  await connect(page)
+  await page.getByText('Advanced sync settings', { exact: true }).click()
+  await page.getByLabel('Workout date').fill('2031-04-07')
+  await action('Import from Google Sheets').click()
+  await page.getByLabel('Paste Google Sheets cells').fill(week)
+  await action('Preview import').click()
+  await expect(page.getByText('7 plans · 10 rows · 18 sets')).toBeVisible()
+  await action('Review and edit exercises').click()
+  await action('Confirm week import').click()
+  await expect(page.getByText('Imported 7 workout plans.')).toBeVisible()
+  await expect.poll(() => pending(page)).toBe(0)
+  await page.getByLabel('Workout date').fill(date)
+  await page.getByText('Exercise instructions for Floor press').click()
+  await expect(page.getByText('Lower slowly to the floor.')).toBeVisible()
+  await page.locator('.plan-preview').screenshot({ path: info.outputPath('01-plan.png') })
+  const plans = (await localState(page)).plans
+  await action('Start Workout').click()
+  await expect(runner.getByText(/Suggested from the plan/)).toBeVisible()
+  await expect(runner.getByLabel('Floor press set 1 pounds')).toHaveValue('15')
+  await expect(runner.getByLabel('Floor press set 1 reps')).toHaveValue('10')
+  await expect(progress).toHaveAttribute('value', '0')
+  await capture('02-suggestions')
+  const before = await draft()
+  const peek = runner.getByText('Up next', { exact: true })
+  await peek.click()
+  await expect(runner.getByRole('definition')).toHaveText(['15 lb × 10', '20 lb × 8', 'P8 × 12', 'P9 × 10'])
+  await capture('03-up-next')
+  await peek.click()
+  await expect(progress).toHaveAttribute('value', '0')
+  await expect(runner.getByLabel('Floor press set 1 pounds')).toHaveValue('15')
+  expect(await draft()).toBe(before)
+  expect(await localState(page)).toMatchObject({ plans, sessions: [], syncOutbox: [] })
+
+  await action('Next Set').click()
+  await expect(progress).toHaveAttribute('value', '1')
+  const pounds = runner.getByLabel('Floor press set 2 pounds')
+  await expect(pounds).toHaveValue('20')
+  await pounds.fill('22.5')
+  await expect(runner.getByLabel('Floor press set 2 reps')).toHaveValue('8')
+  await capture('04-edited')
+  const edited = await checkpoint()
+  expect(edited.exercises[0].sets).toEqual([{ kind: 'weight', pounds: 15, reps: 10 }, { kind: 'weight', pounds: 22.5, reps: 8 }])
+  await expect(pounds).toHaveValue('22.5')
+  await expect(progress).toHaveAttribute('value', '2')
+  await capture('05-confirmed')
+  await action('Next Exercise').click()
+  const untouched = await checkpoint()
+  expect(untouched.actualsStartEmpty).toBe(true)
+  expect(untouched).not.toHaveProperty('suggestDatedActuals')
+  expect(untouched.exercises[1].sets).toEqual([])
+  expect(untouched.guidance!.sets[1].every(set => !set.outcome)).toBe(true)
+  await expect(runner.getByLabel('Leg extension set 1 machine position')).toHaveValue('P8')
+  await expect(runner.getByLabel('Leg extension set 1 reps')).toHaveValue('12')
+  await expect(progress).toHaveAttribute('value', '2')
+  await capture('06-refreshed')
+  await action('Next Set').click()
+  await expect(runner.getByLabel('Leg extension set 2 machine position')).toHaveValue('P9')
+  await expect(runner.getByLabel('Leg extension set 2 reps')).toHaveValue('10')
+  await action('Review Workout').click()
+  await confirmAction(page, 'Finish Workout')
+  await expect(page.getByText('Saved and completed on this device.')).toBeVisible()
+  await expect.poll(() => pending(page)).toBe(0)
+  const completed = (await localState(page)).sessions
+  await page.reload()
+  await page.getByLabel('Workout date').fill(date)
+  await page.getByRole('button', { name: /2031-04-10.*completed/ }).click()
+  await expect(runner.getByRole('listitem')).toHaveText([
+    /15 lb × 10.*Planned 15 lb × 10/, /22\.5 lb × 8.*Planned 20 lb × 8/,
+    /P8 × 12.*Planned P8 × 12/, /P9 × 10.*Planned P9 × 10/,
+  ])
+  await capture('07-history')
+  await action('Back to plan').click()
+  await action('Copy for Sheets').click()
+  await expect(page.getByText('Rows copied.')).toBeVisible()
+  const copied = await page.evaluate(() => navigator.clipboard.readText())
+  const rows = copied.trimEnd().split(/\r?\n/).map(row => row.split('\t'))
+  expect(rows.map(row => [row[3], row[4], row[5], row[11]])).toEqual([
+    ['Floor press', '15 lb×10 | 20 lb×8', '15 lb×10 | 22.5 lb×8', 'Lower slowly to the floor.'],
+    ['Leg extension', 'P8×12 | P9×10', 'P8×12 | P9×10', 'Keep your back against the pad.'],
+  ])
+  for (const period of ['Day', 'Week']) {
+    await action('Export ' + period).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('article')).toContainText('Actual 22.5 lb × 8')
+    await action('Google Sheets (TSV)').click()
+    await expect(dialog.getByRole('cell')).toHaveText(rows.flat())
+    await action('Close').click()
+  }
+
+  const reader = await browser.newPage()
+  try {
+    await reader.goto('/apps/workout/')
+    await connect(reader)
+    await reader.getByLabel('Workout date').fill(date)
+    await reader.getByRole('button', { name: /2031-04-10.*completed/ }).click()
+    await expect(reader.getByRole('region', { name: 'Workout finished' })).toContainText('22.5 lb × 8')
+    expect(await localState(reader)).toMatchObject({ plans, sessions: completed, syncOutbox: [] })
+  } finally { await reader.close() }
 })
 
 test('a week imported on desktop and completed on mobile reaches a fresh reader and both Sheets reports', async ({ browser }) => {

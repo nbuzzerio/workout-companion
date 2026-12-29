@@ -563,7 +563,10 @@ test('previews, copies and adjusts a week\'s targets while keeping occupied date
 
   click('Start Workout')
   expect(screen.getByText('47.5 lb × 8')).toBeDefined()
-  expect(screen.getByLabelText<HTMLInputElement>('Split squat set 1 pounds').value).toBe('')
+  // Starting the copied dated plan suggests the edited target at zero progress.
+  expect(screen.getByLabelText<HTMLInputElement>('Split squat set 1 pounds').value).toBe('47.5')
+  expect(screen.getByLabelText<HTMLInputElement>('Split squat set 1 reps').value).toBe('8')
+  expect(screen.getByRole('progressbar', { name: 'Sets recorded or skipped' }).getAttribute('value')).toBe('0')
   const draft = JSON.parse(localStorage.getItem(draftKey)!)
   expect(draft.session).toMatchObject({ planId: copy.id, date: destinationMonday, exercises: [{ sets: [], feedback: { coachNotes: 'Pause at the bottom' } }] })
   expect(draft.session.guidance.sets[0][0]).toEqual({ target: { kind: 'weight', pounds: 47.5, reps: 8 } })

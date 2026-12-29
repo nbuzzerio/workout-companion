@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import App from './App'
-import { draftKey, skipSets, startGuidedWorkout } from './guided-workout'
+import { draftKey, getGuide, recordSet, skipSets, startGuidedWorkout, type WorkoutDraft } from './guided-workout'
 import { JournalStore } from './journal-store'
 import { journalCollection } from './journal'
 import { SessionStore } from './storage'
@@ -37,6 +37,230 @@ async function start() {
   await waitFor(() => expect((button('Start Workout') as HTMLButtonElement).disabled).toBe(false))
   click('Start Workout')
 }
+
+const datedPlan: Plan = {
+  version: 1, id: 'quick-entry', name: 'Quick entry fixture', workoutDate: '2026-11-23', weekday: 1, demo: false,
+  exercises: [
+    { id: 'row', name: 'DB row', sets: [
+      { kind: 'weight', pounds: 25.5, reps: 8 }, { kind: 'weight', pounds: 30, reps: 6 },
+      { kind: 'weight', pounds: 35, reps: 5 },
+    ] },
+    { id: 'press', name: 'Leg press', sets: [{ kind: 'machine', position: 'P09', reps: 12 }] },
+    { id: 'hold', name: 'Plank', sets: [{ kind: 'hold', seconds: 35 }] },
+    { id: 'empty', name: 'No target', sets: [] },
+  ],
+}
+
+test('new dated workouts suggest per-set weight and plate values while confirmation alone logs them', async () => {
+  const store = memoryStore([demoPlan, datedPlan])
+  const progress = () => screen.getByRole('progressbar', { name: 'Sets recorded or skipped' }).getAttribute('value')
+  const recovery = (): WorkoutDraft => JSON.parse(localStorage.getItem(draftKey)!)
+  const first = render(<App store={store} />)
+  await start()
+  // New dated weight and machine sets show editable suggestions. Other dated entries and old sessions still start blank.
+  expect(valueOf('DB row set 1 pounds')).toBe('25.5')
+  expect(valueOf('DB row set 1 reps')).toBe('8')
+  expect(screen.getByText(/Suggested from the plan/)).toBeDefined()
+  expect(progress()).toBe('0')
+  expect(getGuide(recovery().session).sets.flat().every(step => !step.outcome)).toBe(true)
+  expect(recovery().session.exercises.every(exercise => exercise.sets.length === 0)).toBe(true)
+  expect(await store.list()).toEqual([])
+  first.unmount()
+  const second = render(<App store={store} />)
+  await waitFor(() => expect((button('Next Set') as HTMLButtonElement).disabled).toBe(false))
+  expect(valueOf('DB row set 1 pounds')).toBe('25.5')
+  expect(progress()).toBe('0')
+  click('Next Set')
+  expect(progress()).toBe('1')
+  expect(valueOf('DB row set 2 pounds')).toBe('30')
+  expect(valueOf('DB row set 2 reps')).toBe('6')
+
+  change('DB row set 2 pounds', '32.5')
+  change('DB row set 2 reps', '')
+  click('Next Set')
+  expect(screen.getByRole('alert').textContent).toContain('whole repetitions')
+  click('Previous Set')
+  expect(screen.getByText('Recorded result')).toBeDefined()
+  expect(progress()).toBe('1')
+  expect(getGuide(recovery().session).sets[0][1].outcome).toBeUndefined()
+  second.unmount()
+
+  render(<App store={store} />)
+  await waitFor(() => expect((button('Next Set') as HTMLButtonElement).disabled).toBe(false))
+  click('Next Set')
+  expect(valueOf('DB row set 2 pounds')).toBe('32.5')
+  expect(valueOf('DB row set 2 reps')).toBe('')
+  expect(progress()).toBe('1')
+  change('DB row set 2 reps', '7')
+  click('Next Set')
+  expect(progress()).toBe('2')
+  click('Skip Set')
+  click('Confirm Skip Set')
+  expect(progress()).toBe('3')
+  expect(valueOf('Leg press set 1 machine position')).toBe('P09')
+  expect(valueOf('Leg press set 1 reps')).toBe('12')
+  click('Previous Set')
+  expect(screen.queryByText(/Suggested from the plan/)).toBeNull()
+  click('Next Exercise')
+  expect(progress()).toBe('3')
+  click('Next Exercise')
+  expect(valueOf('Plank set 1 seconds')).toBe('')
+  expect(screen.queryByRole('heading', { name: 'No target' })).toBeNull()
+  click('Skip Exercise')
+  click('Confirm Skip Exercise')
+  click('Finish Workout')
+  click('OK')
+  await screen.findByText('Saved and completed on this device.')
+  const [saved] = await store.list()
+  expect(saved.exercises.map(exercise => exercise.sets)).toEqual([
+    [{ kind: 'weight', pounds: 25.5, reps: 8 }, { kind: 'weight', pounds: 32.5, reps: 7 }],
+    [{ kind: 'machine', position: 'P09', reps: 12 }], [], [],
+  ])
+  expect(getGuide(saved).sets[0][2].outcome).toEqual({ status: 'skipped' })
+})
+
+test('an untouched dated suggestion survives a storage refresh of the open session but starts blank on explicit reopen', async () => {
+  const store = memoryStore([demoPlan, datedPlan])
+  render(<App store={store} />)
+  await start()
+  expect(valueOf('DB row set 1 pounds')).toBe('25.5')
+  click('Save session')
+  click('OK')
+  await screen.findByText('Saved on this device.')
+  expect(valueOf('DB row set 1 pounds')).toBe('25.5')
+  expect(valueOf('DB row set 1 reps')).toBe('8')
+
+  await act(async () => { window.dispatchEvent(new CustomEvent('workout-storage')) })
+
+  expect(valueOf('DB row set 1 pounds')).toBe('25.5')
+  expect(valueOf('DB row set 1 reps')).toBe('8')
+  expect(screen.getByText(/Suggested from the plan/)).toBeDefined()
+  expect(screen.getByRole('progressbar', { name: 'Sets recorded or skipped' }).getAttribute('value')).toBe('0')
+  expect(localStorage.getItem(draftKey)).toBeNull()
+  const [saved] = await store.list()
+  expect(saved.actualsStartEmpty).toBe(true)
+  expect(getGuide(saved).sets.flat().every(step => !step.outcome)).toBe(true)
+  expect(saved.exercises.every(exercise => exercise.sets.length === 0)).toBe(true)
+  click('Back to plan')
+  click('Resume Workout')
+  expect(valueOf('DB row set 1 pounds')).toBe('')
+  expect(valueOf('DB row set 1 reps')).toBe('')
+  click('Next Set')
+  expect(screen.getByRole('alert').textContent).toContain('whole repetitions')
+})
+
+async function refreshStorage() {
+  await act(async () => { window.dispatchEvent(new CustomEvent('workout-storage', { detail: { type: 'refresh' } })) })
+}
+
+test('opening dated history after reload keeps untouched entries blank and previously recorded values intact', async () => {
+  const store = memoryStore([demoPlan, datedPlan])
+  const first = render(<App store={store} />)
+  await start()
+  change('DB row set 1 pounds', '26')
+  click('Next Set')
+  click('Save session')
+  click('OK')
+  await screen.findByText('Saved on this device.')
+  expect(valueOf('DB row set 2 pounds')).toBe('30')
+  first.unmount()
+
+  render(<App store={store} />)
+  fireEvent.click(await screen.findByRole('button', { name: /2026-11-23.*active/ }))
+  await refreshStorage()
+  expect(valueOf('DB row set 2 pounds')).toBe('')
+  expect(valueOf('DB row set 2 reps')).toBe('')
+  expect(screen.queryByText(/Suggested from the plan/)).toBeNull()
+  click('Previous Set')
+  expect(valueOf('DB row set 1 pounds')).toBe('26')
+  expect(valueOf('DB row set 1 reps')).toBe('8')
+  click('Next Set')
+  expect(valueOf('DB row set 2 pounds')).toBe('')
+  expect(screen.getByRole('progressbar').getAttribute('value')).toBe('1')
+})
+
+test('repeated refreshes follow saved progress, results and skips while leaving a dirty dated draft alone', async () => {
+  const store = memoryStore([demoPlan, datedPlan])
+  render(<App store={store} />)
+  await start()
+  click('Save session')
+  click('OK')
+  await screen.findByText('Saved on this device.')
+  const [initial] = await store.list()
+  expect(initial).not.toHaveProperty('suggestDatedActuals')
+
+  // Another device recorded the first set and skipped the second.
+  const remote = await store.save(skipSets(recordSet(initial, { kind: 'weight', pounds: 23, reps: 9 }, true), 'set', 'Rest'))
+  await refreshStorage()
+  await refreshStorage()
+  expect(valueOf('DB row set 3 pounds')).toBe('35')
+  expect(valueOf('DB row set 3 reps')).toBe('5')
+  expect(screen.getByRole('progressbar').getAttribute('value')).toBe('2')
+  expect(localStorage.getItem(draftKey)).toBeNull()
+  click('Previous Set')
+  expect(screen.getByText('Rest')).toBeDefined()
+  change('DB row set 2 pounds', '31')
+  click('Save session')
+  click('OK')
+  await screen.findByText('Saved on this device.')
+  await refreshStorage()
+  expect(valueOf('DB row set 2 pounds')).toBe('31')
+  expect(getGuide((await store.list())[0]).sets[0][1].outcome).toEqual(getGuide(remote).sets[0][1].outcome)
+  click('Previous Set')
+  expect(valueOf('DB row set 1 pounds')).toBe('23')
+  expect(valueOf('DB row set 1 reps')).toBe('9')
+  click('Next Set')
+  click('Next Set')
+  change('DB row set 3 pounds', '37.5')
+  change('DB row set 3 reps', '')
+  const draft = localStorage.getItem(draftKey)
+  await refreshStorage()
+  await refreshStorage()
+  expect(localStorage.getItem(draftKey)).toBe(draft)
+  expect(valueOf('DB row set 3 pounds')).toBe('37.5')
+  expect(valueOf('DB row set 3 reps')).toBe('')
+  expect(screen.getByRole('progressbar').getAttribute('value')).toBe('2')
+  expect(getGuide((await store.list())[0]).sets).toEqual(getGuide(remote).sets)
+})
+
+test('checkpoint and reload keep parked edits local, and only confirmed actuals reach saved history', async () => {
+  const store = memoryStore([demoPlan, datedPlan])
+  const first = render(<App store={store} />)
+  await start()
+  click('Next Set')
+  change('DB row set 2 pounds', '32')
+  change('DB row set 2 reps', '')
+  click('Previous Set')
+  click('Save session')
+  click('OK')
+  await screen.findByText('Saved on this device.')
+  await refreshStorage()
+  const [saved] = await store.list()
+  expect(saved.exercises[0].sets).toEqual([{ kind: 'weight', pounds: 25.5, reps: 8 }])
+  expect(saved).not.toHaveProperty('parkedFields')
+  expect(getGuide(saved).sets[0][1].outcome).toBeUndefined()
+  first.unmount()
+  render(<App store={store} />)
+  await waitFor(() => expect((button('Next Set') as HTMLButtonElement).disabled).toBe(false))
+  click('Next Set')
+  expect(valueOf('DB row set 2 pounds')).toBe('32')
+  expect(valueOf('DB row set 2 reps')).toBe('')
+  change('DB row set 2 reps', '7')
+  click('Save session')
+  const dialog = screen.getByRole('dialog', { name: /Record 32 lb × 7/ })
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  expect(await store.list()).toEqual([saved])
+  click('Save session')
+  click('OK')
+  await screen.findByText('Saved on this device.')
+  await refreshStorage()
+  expect(valueOf('DB row set 2 pounds')).toBe('32')
+  expect(screen.getByText('Recorded result')).toBeDefined()
+  expect(localStorage.getItem(draftKey)).toBeNull()
+  click('Next Set')
+  expect(valueOf('DB row set 3 pounds')).toBe('35')
+  expect(screen.getByRole('progressbar').getAttribute('value')).toBe('2')
+})
 
 test.each([
   { change: 'rescheduled', weekday: 5, legacyDay: 'Fri' },

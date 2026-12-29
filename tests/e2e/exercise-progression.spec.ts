@@ -28,6 +28,8 @@ test('planning and guided training show saved progression offline in mobile dark
 
   await page.setViewportSize({ width: 320, height: 720 })
   await page.clock.setFixedTime(new Date(2026, 10, 23, 12))
+  await page.route('**/api/v1/auth/session', route =>
+    route.fulfill({ status: 401, json: { error: { code: 'UNAUTHENTICATED' } } }))
   await page.goto(appConfig.basePath)
   const start = page.getByRole('button', { name: 'Start Workout' })
   await expect(start).toBeEnabled()
@@ -92,7 +94,10 @@ test('planning and guided training show saved progression offline in mobile dark
   await expect(guide.getByText('Planned target', { exact: true })).toBeVisible()
   await expect(guide.getByText('100 lb × 6', { exact: true })).toBeVisible()
   await expect(squat).toHaveAccessibleDescription('Last recorded set 1 · 72 lb × 8 · 2026-11-16')
-  await expect(guide.getByLabel('Front squat set 1 pounds')).toHaveValue('')
+  // Recent history and the new dated set's editable planned suggestion stay distinct.
+  await expect(guide.getByLabel('Front squat set 1 pounds')).toHaveValue('100')
+  await expect(guide.getByLabel('Front squat set 1 reps')).toHaveValue('6')
+  await expect(guide.getByRole('progressbar', { name: 'Sets recorded or skipped' })).toHaveAttribute('value', '0')
   await squat.press('Space')
   await expect(guide.getByText('Pause at the bottom')).toBeVisible()
   await guide.getByLabel('Front squat set 1 pounds').fill('85')
