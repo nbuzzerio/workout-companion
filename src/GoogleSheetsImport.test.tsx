@@ -4,10 +4,11 @@ import { afterEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { draftKey, startGuidedWorkout, type WorkoutDraft } from './guided-workout'
 import { sheetsHeaders, sheetsLegacyHeaders, sheetsTsv } from './sheets-export'
+import { inspectSheetsOccurrence } from './sheets-week-import'
 import { openDatabase, SessionStore } from './storage'
 import { planSchema, sessionSchema } from './sync'
 import { SyncStore } from './sync-store'
-import { createSession, demoPlan, formatCompactSet, formatSet, plannedSets } from './workouts'
+import { createPlan, createSession, demoPlan, formatCompactSet, formatSet, plannedSets } from './workouts'
 
 afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks() })
 
@@ -156,6 +157,7 @@ test.each([false, true])('Actual values start a fresh draft with carry notes=%s 
   expect(valueOf('Pain/Notes')).toBe('')
   const { session }: WorkoutDraft = JSON.parse(localStorage.getItem(draftKey)!)
   expect(session.id).not.toBe(completed.id)
+  expect(session.exercises.map(exercise => exercise.sets)).toEqual([[], [], []])
   expect(session.exercises.map(exercise => exercise.feedback)).toEqual([
     carryNotes ? { coachNotes: 'Slow down' } : undefined, undefined, undefined,
   ])
@@ -268,4 +270,173 @@ test('keeps muscle assignments through blank-cell and omitted-column imports int
   const second = await saveImport(sheetsTsv([sheetsLegacyHeaders, ...rows].map(row => row.filter((_, index) => index !== 1))))
   expect(second.id).toBe(first.id)
   expect((await store.plans()).find(plan => plan.demo)).toEqual(recurring)
+})
+
+const weekRows = sheetsTsv([
+  sheetsHeaders,
+  ['CURRENT WEEK', '', 'Sun', 'Side plank', '30 sec', '', '', '', '', '', '', 'Keep your hips stacked.'],
+  ['CURRENT WEEK', '', 'Monday', 'DB Deadlift', formatCompactSet(target), '', '', '', '', '', 'glutes:high', 'Stand tall.'],
+  ['CURRENT WEEK', date, 'Wed', 'Press', '30 sec', '', '', '', '', '', '', ''],
+  ['CURRENT WEEK', '2026-11-23', 'Mon', 'Warmup', '20 sec', '', '', '', '', '', '', 'Breathe slowly.'],
+])
+
+test('previews dates and the existing occurrence, requires replacement approval, and saves all workouts with edited instructions', async () => {
+  const store = workoutStore()
+  const prior = createPlan({ name: 'Earlier press', workoutDate: date, weekday: 3, demo: false,
+    exercises: [{ id: 'press', name: 'Press', sets: [], instructions: 'Use a light grip.' }] })
+  await store.ensurePlan(prior)
+  const app = render(<App store={store} />)
+  await waitFor(() => expect(button(importAction).disabled).toBe(false))
+  change('Workout date', '2026-11-24')
+  click(importAction)
+  change('Paste Google Sheets cells', weekRows)
+  click('Preview import')
+  expect(screen.getByText('Selected week · 2026-11-23 through 2026-11-29')).toBeDefined()
+  expect(screen.getAllByRole('heading', { level: 4 }).map(heading => heading.textContent)).toEqual([
+    'Mon · 2026-11-23', 'Wed · 2026-11-26', 'Sun · 2026-11-29',
+  ])
+  expect(screen.getByText(/Date mismatch. 2026-11-26 falls on Thu/)).toBeDefined()
+  expect(screen.getByText(/cover this occurrence of DEMO Monday/)).toBeDefined()
+  expect(screen.getByText(/One-time plan at this destination · Earlier press/)).toBeDefined()
+  expect(button('Review and edit exercises').disabled).toBe(true)
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Replace the listed one-time plans' }))
+  change('Week containing', '2026-11-30')
+  expect(screen.getByText(/outside the selected week.*2026-11-26/)).toBeDefined()
+  expect(screen.getByRole('heading', { name: 'Sun · 2026-12-06' })).toBeDefined()
+  expect(button('Review and edit exercises').disabled).toBe(true)
+  change('Week containing', '2026-11-24')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Replace the listed one-time plans' }))
+  click('Review and edit exercises')
+  expect(screen.getByRole('heading', { name: 'Review imported week' })).toBeDefined()
+  change('Exercise Instructions for DB Deadlift', 'Stand tall.\nKeep the weights close.')
+  change('Exercise Instructions for Warmup', '')
+  expect(await store.plans()).toHaveLength(2)
+  click('Confirm week import')
+  await screen.findByText('Imported 3 workout plans.')
+  expect(screen.getByText('Exercise instructions for DB Deadlift').closest('details')?.open).toBe(false)
+  const plans = await store.plans()
+  const monday = plans.find(plan => plan.workoutDate === '2026-11-23')!
+  expect(monday.exercises.map(exercise => exercise.name)).toEqual(['DB Deadlift', 'Warmup'])
+  expect(monday.exercises.map(exercise => exercise.instructions)).toEqual(['Stand tall.\nKeep the weights close.', undefined])
+  expect(plans.find(plan => plan.id === prior.id)?.exercises[0].instructions).toBe('Use a light grip.')
+  expect(plans.find(plan => plan.id === demoPlan.id)).toEqual(demoPlan)
+  const pending = (await new SyncStore(store.open).batch()).find(operation => operation.recordId === monday.id)
+  expect(planSchema.parse(pending?.type === 'put' ? pending.value : undefined)).toEqual(monday)
+  app.unmount()
+
+  render(<App store={store} />)
+  await waitFor(() => expect(button(importAction).disabled).toBe(false))
+  change('Workout date', '2026-11-29')
+  click('Start Workout')
+  expect(screen.getByText('Exercise instructions', { exact: true }).closest('details')?.open).toBe(false)
+  expect(sessionSchema.parse(JSON.parse(localStorage.getItem(draftKey)!).session).exercises[0].instructions).toBe('Keep your hips stacked.')
+})
+
+test('blocked destinations stop review and an active workout that appears after review prevents the entire import', async () => {
+  const store = workoutStore()
+  const sunday = createPlan({ ...demoPlan, demo: false, weekday: 0 })
+  await store.ensurePlan(sunday)
+  await store.save(startGuidedWorkout(sunday, '2026-11-29'))
+  render(<App store={store} />)
+  await waitFor(() => expect(button(importAction).disabled).toBe(false))
+  change('Workout date', '2026-11-24')
+  click(importAction)
+  change('Paste Google Sheets cells', weekRows)
+  click('Preview import')
+  expect(screen.getByText('An active workout is saved on this date.')).toBeDefined()
+  expect(button('Review and edit exercises').disabled).toBe(true)
+  change('Week containing', '2026-11-30')
+  expect(button('Review and edit exercises').disabled).toBe(true)
+  change('Paste Google Sheets cells', weekRows.replace(date, '').replace('2026-11-23', ''))
+  click('Preview import')
+  click('Review and edit exercises')
+  await act(() => store.save(startGuidedWorkout(sunday, '2026-12-06')))
+  const before = await new SyncStore(store.open).batch()
+  click('Confirm week import')
+  await screen.findByText(/The destination for 2026-12-06 changed or is blocked/)
+  expect((await store.plans()).filter(plan => plan.workoutDate)).toEqual([])
+  expect(await new SyncStore(store.open).batch()).toEqual(before)
+})
+
+test('a Wednesday row dated Thursday protects the Thursday session before preview and at confirmation', async () => {
+  const store = workoutStore()
+  const thursday = createPlan({ ...demoPlan, weekday: 4, name: 'Thursday strength', demo: false })
+  await store.ensurePlan(thursday)
+  render(<App store={store} />)
+  await waitFor(() => expect(button(importAction).disabled).toBe(false))
+  change('Workout date', '2026-11-24')
+  click(importAction)
+  change('Paste Google Sheets cells', weekRows)
+  click('Preview import')
+  expect(screen.getByText('Also scheduled · Thursday strength')).toBeDefined()
+  click('Review and edit exercises')
+  const active = await act(() => store.save(startGuidedWorkout(thursday, date)))
+  const sync = new SyncStore(store.open)
+  const before = await sync.view()
+  click('Confirm week import')
+  await screen.findByText(/The destination for 2026-11-26 changed or is blocked/)
+  expect(await sync.view()).toEqual(before)
+  click('Cancel')
+  click('OK')
+  click(importAction)
+  change('Paste Google Sheets cells', weekRows)
+  click('Preview import')
+  expect(screen.getByText('Active · Thursday strength')).toBeDefined()
+  expect(button('Review and edit exercises').disabled).toBe(true)
+  expect(await store.list()).toEqual([active])
+})
+
+test('keeps the edited week open for correction when one day exceeds the sync record limit', async () => {
+  const store = workoutStore()
+  const sync = new SyncStore(store.open)
+  render(<App store={store} />)
+  await waitFor(() => expect(button(importAction).disabled).toBe(false))
+  change('Workout date', '2026-11-24')
+  click(importAction)
+  change('Paste Google Sheets cells', weekRows)
+  click('Preview import')
+  click('Review and edit exercises')
+
+  const largeInstructions = '呼吸を整える。'.repeat(1_600)
+  const mondayInstructions = 'Exercise Instructions for DB Deadlift'
+  const warmupInstructions = 'Exercise Instructions for Warmup'
+  const sundayInstructions = 'Exercise Instructions for Side plank'
+  change(mondayInstructions, largeInstructions)
+  change(warmupInstructions, largeInstructions)
+  change(sundayInstructions, 'Exhale slowly.')
+  const { plans, pending } = await sync.view()
+
+  click('Confirm week import')
+  await screen.findByText(/The plan for 2026-11-23 exceeds the 65,536-byte sync limit/u)
+  expect(screen.getByRole('heading', { name: 'Review imported week' })).toBeDefined()
+  expect(valueOf(mondayInstructions)).toBe(largeInstructions)
+  expect(valueOf(warmupInstructions)).toBe(largeInstructions)
+  expect(valueOf(sundayInstructions)).toBe('Exhale slowly.')
+  expect(await sync.view()).toMatchObject({ plans, pending })
+
+  change(mondayInstructions, 'Stand tall.')
+  change(warmupInstructions, 'Breathe slowly.')
+  click('Confirm week import')
+  await screen.findByText('Imported 3 workout plans.')
+  const sunday = (await store.plans()).find(plan => plan.workoutDate === '2026-11-29')
+  expect(sunday?.exercises[0].instructions).toBe('Exhale slowly.')
+})
+
+test('rolls back every plan and outbox entry when queuing a later import fails', async () => {
+  const store = workoutStore()
+  const workouts = ['2026-11-23', '2026-11-29'].map((date, index) => {
+    const plan = createPlan({ ...demoPlan, workoutDate: date, weekday: index ? 0 : 1 })
+    return { plan, destination: inspectSheetsOccurrence({ date, weekday: plan.weekday }, [], []) }
+  })
+  const add = IDBObjectStore.prototype.add
+  let queued = 0
+  vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(function (this: IDBObjectStore, ...args) {
+    if (this.name === 'syncOutbox' && ++queued === 2) throw new Error('Synthetic storage failure')
+    return add.apply(this, args)
+  })
+  await expect(store.saveImportedWeek(workouts)).rejects.toThrow('Synthetic storage failure')
+  expect(queued).toBe(2)
+  expect(await store.plans()).toEqual([])
+  expect(await new SyncStore(store.open).batch()).toEqual([])
+  expect(await store.saveImportedWeek(workouts)).toHaveLength(2)
 })

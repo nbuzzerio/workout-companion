@@ -4,7 +4,7 @@ import { SyncEngine } from './sync-engine'
 import { syncProblem } from './sync-api'
 import { SpaceChoiceRequired } from './sync-space'
 import { checkDeployedRelease, useReleaseStatus } from './release-status'
-import { SyncStore, type Backup, type Conflict } from './sync-store'
+import { exceedsSyncRecordByteLimit, SyncStore, type Backup, type Conflict } from './sync-store'
 import { planSchema, same, sessionSchema, type Association, type Kind, type Person, type Space, type Value } from './sync'
 import { formatSet, plannedSets } from './workouts'
 import { setActual } from './guided-workout'
@@ -205,8 +205,13 @@ export function SyncPanel({ store, requestConfirmation }: { store: SyncStore; re
           const currentMeta = view.metadata.find(m => m.id === c.id)
           const unsupported = Boolean(currentMeta?.opaque)
           const privateEntry = c.kind === 'journal' && !currentMeta?.journalLinked
+          const oversized = Boolean(c.local && exceedsSyncRecordByteLimit(c.local))
           return <section className="sync-conflict" key={c.id}>
           <h3>{conflictTitle(c)}</h3>
+          {oversized ? <p className="import-notice">This device’s copy exceeds the 65,536-byte sync limit. Download a local backup.
+            {c.kind === 'session' ? ' Open the saved workout. Shorten feedback or use Correct recorded results after completion to shorten instructions.'
+              : ' Edit the local record to shorten long text.'} Then return here and choose Keep local version.</p>
+            : c.code === 'PAYLOAD_EXCEEDS_SERVER_LIMIT' && <p>An earlier edit was too large to sync. The current local copy fits. Review it before choosing Keep local version.</p>}
           <p>Choose which copy to keep. You can leave this decision for later while other records sync.</p>
           <div className="sync-comparison">
             <ConflictCopy title="This device" kind={c.kind} value={c.local} labels={c.people} people={view.people} />
@@ -219,7 +224,7 @@ export function SyncPanel({ store, requestConfirmation }: { store: SyncStore; re
           <p>The selected copy replaces the other one, including a deletion. Both versions are preserved for download.</p>
           <div className="actions">
             <button disabled={unsupported} onClick={() => requestConfirmation('Replace this local record with the displayed server version? A preserved copy remains exportable.', () => void action(() => store.resolve(c.id, c.generation, 'server')))}>Keep server version</button>
-            <button disabled={unsupported || privateEntry || (c.kind === 'journal' && c.current?.deleted)} onClick={() => requestConfirmation(c.kind === 'journal' ? 'Send this journal copy to the personal Space? A preserved copy remains exportable.' : 'Replace the server record with this local version, including restoring it if deleted? A preserved copy remains exportable.', () => void action(() => store.resolve(c.id, c.generation, 'local')))}>Keep local version</button>
+            <button disabled={oversized || unsupported || privateEntry || (c.kind === 'journal' && c.current?.deleted)} onClick={() => requestConfirmation(c.kind === 'journal' ? 'Send this journal copy to the personal Space? A preserved copy remains exportable.' : 'Replace the server record with this local version, including restoring it if deleted? A preserved copy remains exportable.', () => void action(() => store.resolve(c.id, c.generation, 'local')))}>Keep local version</button>
           </div>
           {unsupported && <p>This server record needs a newer app. Its remote data and the local copy are retained.</p>}
           {privateEntry && <p>Adopt the local entry from Daily journal to send it to the personal Space.</p>}

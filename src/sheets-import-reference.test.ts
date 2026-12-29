@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { formatImportSpecification, importReferenceExamples } from './sheets-import-reference'
-import { parseSheetsWorkout, type SheetsWorkout } from './sheets-import'
+import { parseSheetsSelection, parseSheetsWorkout, type SheetsWorkout } from './sheets-import'
 
 const expected: Record<string, SheetsWorkout> = {
   'Resistance training': {
@@ -36,8 +36,19 @@ const expected: Record<string, SheetsWorkout> = {
   },
 }
 
-test.each(importReferenceExamples)('parses the published TSV example: $title', ({ title, tsv }) => {
+test.each(importReferenceExamples.filter(({ title }) => title in expected))('parses the published TSV example: $title', ({ title, tsv }) => {
   expect(parseSheetsWorkout(tsv)).toEqual(expected[title])
+  expect(formatImportSpecification()).toContain(tsv)
+})
+
+test('publishes a copyable week including dates, days and instructions', () => {
+  const { tsv } = importReferenceExamples.find(({ title }) => title === 'Week with exercise instructions')!
+  const week = parseSheetsSelection(tsv).week!
+  expect(week.map(row => row.day)).toEqual(['Mon', 'Mon', 'Tue', 'Tue', 'Wed', 'Thu', 'Thu', 'Fri', 'Sat', 'Sun'])
+  expect(week.every(row => !row.date && row.exercise.instructions)).toBe(true)
+  expect(week[8].exercise.targets).toEqual([])
+  expect(week.flatMap(row => row.exercise.targets)).toHaveLength(18)
+  expect(week.flatMap(row => row.exercise.targets).some(set => set.kind === 'freeform')).toBe(false)
   expect(formatImportSpecification()).toContain(tsv)
 })
 
@@ -47,6 +58,6 @@ test('provides both date layouts with the original column separators and blank c
   expect(blank).toContain('CURRENT WEEK\t\tMon\tPush-up')
   expect(omitted).toContain('.\tDay\tExercise')
   expect(omitted).toContain('CURRENT WEEK\tMon\tFront plank')
-  expect(blank.endsWith('\t\t\t\t\t\t')).toBe(true)
-  expect(omitted.endsWith('\t\t\t\t\t\t')).toBe(true)
+  expect(blank.endsWith('\t\t\t\t\t\t\t')).toBe(true)
+  expect(omitted.endsWith('\t\t\t\t\t\t\t')).toBe(true)
 })

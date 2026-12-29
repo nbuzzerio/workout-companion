@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { recordFeedback, recordSet, skipSets, startGuidedWorkout } from './guided-workout'
-import { sheetsHeaders, sheetsLegacyHeaders, sheetsRows, sheetsTsv } from './sheets-export'
-import { carrySavedMuscleTargets, parseSheetsWorkout, type SheetsExercise } from './sheets-import'
+import { sheetsExportTsv, sheetsHeaders, sheetsLegacyHeaders, sheetsMuscleHeaders, sheetsRows, sheetsTsv } from './sheets-export'
+import { carrySavedExerciseDetails, parseSheetsSelection, parseSheetsWorkout, type SheetsExercise } from './sheets-import'
 import { muscleIntensityLevels, muscleRegionIds } from './muscle-diagram'
 import { demoPlan, formatCompactSet, validateSession, type Plan } from './workouts'
 
@@ -27,8 +27,9 @@ const exercises: SheetsExercise[] = [
 function workoutPlan(items: SheetsExercise[]): Plan {
   return {
     ...demoPlan,
-    exercises: items.map(({ name, targets, musclesSource }, index) => ({
-      id: `exercise-${index}`, name, sets: [], prescription: targets, ...(musclesSource !== undefined && { musclesSource }),
+    exercises: items.map(({ name, targets, musclesSource, instructions }, index) => ({
+      name, id: `exercise-${index}`, sets: [], prescription: targets,
+      ...(musclesSource !== undefined && { musclesSource }), ...(instructions !== undefined && { instructions }),
     })),
   }
 }
@@ -44,7 +45,7 @@ function exportedRows() {
 
 test.each([false, true])('imports exported exercise order and targets with headers=%s', withHeaders => {
   const rows = exportedRows()
-  expect(rows[0].slice(5)).toEqual(['40 lb×6 | Skipped (Fatigue | back felt tight)', '4+', '🟡 Tight', 'Sore then fine', 'Lower slowly', ''])
+  expect(rows[0].slice(5)).toEqual(['40 lb×6 | Skipped (Fatigue | back felt tight)', '4+', '🟡 Tight', 'Sore then fine', 'Lower slowly', '', ''])
   expect(rows[7][4]).toBe('')
   const result = parseSheetsWorkout(sheetsTsv(withHeaders ? [sheetsHeaders, ...rows] : rows))
   const expected = exercises.map((exercise, index) => ({
@@ -69,16 +70,19 @@ const row = (name = 'DB Deadlift', target = '46 lb×10', rowDate = date, rowDay 
 
 const omitDate = (cells: readonly string[]) => cells.filter((_, index) => index !== 1)
 
-test.each([false, true])('supports all four column layouts with headers=%s', withHeaders => {
-  for (const hasMuscles of [false, true]) {
+test.each([false, true])('supports all six column layouts with headers=%s', withHeaders => {
+  for (const headers of [sheetsLegacyHeaders, sheetsMuscleHeaders, sheetsHeaders]) {
     for (const hasDate of [false, true]) {
-      const headers = hasMuscles ? sheetsHeaders : sheetsLegacyHeaders
-      const cells = hasMuscles ? [...row(), ' upper-back : Medium, Arms:low, chest:HIGH '] : row()
+      const hasMuscles = headers.length >= sheetsMuscleHeaders.length
+      const hasInstructions = headers.length === sheetsHeaders.length
+      const cells = [...row(), ...(hasMuscles ? [' upper-back : Medium, Arms:low, chest:HIGH '] : []),
+        ...(hasInstructions ? ['Hold the top position.'] : [])]
       const rows = withHeaders ? [headers, cells] : [cells]
       expect(parseSheetsWorkout(sheetsTsv(hasDate ? rows : rows.map(omitDate)))).toEqual({
         day, ...(hasDate && { date }), exercises: [{
           name: 'DB Deadlift', targets: [{ kind: 'weight', pounds: 46, reps: 10 }], actuals: [],
           ...(hasMuscles && { musclesSource: 'chest:high, arms:low, upper-back:medium' }),
+          ...(hasInstructions && { instructions: 'Hold the top position.' }),
         }],
       })
     }
@@ -121,12 +125,31 @@ test('retains optional saved metadata by name and occurrence, even when older me
   const blank = [...row('  DB  Deadlift '), '']
   const workout = parseSheetsWorkout(sheetsTsv([[...row(), 'chest:high'], blank, row()]))
   const existing = [
-    { name: 'DB Deadlift', musclesSource: 'arms:low' },
-    { name: 'db deadlift', musclesSource: 'upper-back:medium' },
+    { name: 'DB Deadlift', musclesSource: 'arms:low', instructions: 'First cue' },
+    { name: 'db deadlift', musclesSource: 'upper-back:medium', instructions: 'Second cue' },
     { name: 'DB Deadlift', musclesSource: 'raw legacy metadata' },
   ]
-  expect(carrySavedMuscleTargets(workout, existing).exercises.map(exercise => exercise.musclesSource))
+  expect(carrySavedExerciseDetails(workout, existing).exercises.map(exercise => exercise.musclesSource))
     .toEqual(['chest:high', 'upper-back:medium', 'raw legacy metadata'])
+  expect(carrySavedExerciseDetails(workout, existing).exercises.map(exercise => exercise.instructions))
+    .toEqual(['First cue', 'Second cue', undefined])
+})
+
+test.each([true, false])('round-trips quoted multiline instructions with headers=%s', withHeaders => {
+  const instructions = '\t=Brace before lifting\r\nKeep a "soft" bend.\t '
+  const first = startGuidedWorkout(workoutPlan([{ name: 'Press', targets: [], instructions }]), '2026-11-23')
+  const second = startGuidedWorkout(workoutPlan([{ name: 'Plank', targets: [], instructions: 'Breathe slowly' }]), '2026-11-29')
+  const rows = [...sheetsRows(first, 'Mon'), ...sheetsRows(second, 'Sun')]
+  const tsv = sheetsExportTsv(rows, withHeaders)
+  expect(tsv).toContain(`"'\t=Brace before lifting\r\nKeep a ""soft"" bend.\t "`)
+  expect(parseSheetsSelection(tsv).week?.map(row => [row.date, row.exercise.instructions])).toEqual([
+    ['2026-11-23', instructions], ['2026-11-29', 'Breathe slowly'],
+  ])
+})
+
+test('requires a weekday for every row of a week import', () => {
+  const tsv = sheetsTsv([sheetsHeaders, row('Side plank', '30 sec', '', 'Mon'), row('Press', '40 sec', '', 'Upper')])
+  expect(() => parseSheetsSelection(tsv)).toThrow('Line 3 needs a weekday in Day for a week import.')
 })
 
 test.each(['\n', '\r\n'])('reads quoted Sheets cells and optional blanks with line ending %j', newline => {
@@ -211,7 +234,7 @@ test.each([
   ['', /No exercises found/u],
   [sheetsTsv([sheetsHeaders]), /No exercises found/u],
   [sheetsTsv([row().slice(0, -1)]), /Line 1 has 9 columns.*through Coach Notes/u],
-  [sheetsTsv([[...row(), '', 'Unexpected cell']]), /Line 1 has 12 columns.*through Coach Notes/u],
+  [sheetsTsv([[...row(), '', '', 'Unexpected cell']]), /Line 1 has 13 columns.*through Coach Notes/u],
   [sheetsTsv([['', ...row().slice(1)]]), /Line 1 must start with the CURRENT WEEK marker/u],
   [sheetsTsv([row('Squat', '46 lb×10', '2026-02-29')]), /Line 1 needs a valid Date in YYYY-MM-DD format/u],
   [sheetsTsv([row('Squat', '46 lb×10', date, '')]), /Line 1 is missing a Day/u],

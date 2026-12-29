@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { expect, test, vi } from 'vitest'
-import { openDatabase, request } from './database'
+import { allStores, openDatabase, request, transaction } from './database'
 import { journalCollection, journalRecordId, localPersonId } from './journal'
 import { JournalStore } from './journal-store'
 import { SessionStore } from './storage'
@@ -8,9 +8,13 @@ import { same, type ExchangeRequest, type Operation, type Person, type Space } f
 import { SyncApi } from './sync-api'
 import { SyncEngine } from './sync-engine'
 import { v2Mutation, type Outcome, type RemoteSnapshot, type V2Request } from './sync-g1'
-import { SyncStore } from './sync-store'
+import { enqueue, SyncStore, syncRecordByteLimit } from './sync-store'
 import { readTrainingReport } from './training-report-store'
-import { createSession, demoPlan } from './workouts'
+import { reviewPlanMove } from './plan-move'
+import { importedPlan, inspectSheetsOccurrence, reviewSheetsWeek } from './sheets-week-import'
+import { parseSheetsSelection } from './sheets-import'
+import { buildWeek } from './weekly-planning'
+import { createPlan, createSession, demoPlan, type Plan } from './workouts'
 import { getGuide, recordSet, startGuidedWorkout } from './guided-workout'
 
 const principalId = '12345678-1234-4123-8123-123456789000'
@@ -285,6 +289,355 @@ test('an interrupted V1 attempt survives freeze and activation without duplicate
   expect(author.markdown).toContain('completion unverified')
 
   await expect(a.api.exchange({ protocolVersion: 1, appId: 'workout', deviceId: settings.deviceId, spaceId: space.id, cursor: null, limit: 1, changes: [] })).rejects.toMatchObject({ code: 'READER_UPDATE_REQUIRED' })
+})
+
+test('W03 Tuesday import rejects 65,536 → 65,718 bytes, then delivers an exact-limit completion to both reports', async () => {
+  const model = new Model(), writer = await device(model)
+  model.policy = { revision: 3, minReader: 2, minWriter: 2 }
+  model.genericWrites = true
+  await writer.run()
+  const date = '2031-04-08'
+  const rows = parseSheetsSelection([
+    ['CURRENT WEEK', '', 'Mon', 'Row', 'P9×12', '', '', '', '', '', '', ''],
+    ['CURRENT WEEK', '', 'Tue', 'Goblet squat', '20 lb×8', '', '', '', '', '', '', 'a'.repeat(65_176)],
+  ].map(row => row.join('\t')).join('\n')).week!
+  const workouts = reviewSheetsWeek(rows, date, [], [])!.workouts.map(({ destination, exercises }) => ({
+    destination, plan: importedPlan(destination, exercises.map(({ name, targets, instructions }) => ({ name, targets, instructions }))),
+  }))
+  const plan = workouts[1].plan
+  const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length
+  expect(bytes(plan)).toBe(65_536)
+  const perform = (plan: Plan) => recordSet(startGuidedWorkout(plan, date), plan.exercises[0].sets[0], true)
+  expect(bytes({ ...perform(plan), revision: 1, status: 'completed' })).toBe(65_718)
+  const before = await writer.sync.view()
+  await expect(writer.local.saveImportedWeek(workouts)).rejects.toThrow(/2031-04-08.*completed.*65,718/)
+  expect(await writer.sync.view()).toEqual(before)
+  await expect(writer.local.saveImportedPlan(plan)).rejects.toThrow(/completed.*65,718/)
+  const cue = '漢'.repeat(21_664) + 'ab'
+  plan.exercises[0].instructions = cue
+  await writer.local.saveImportedWeek(workouts)
+  await writer.run()
+  expect(await writer.sync.summary()).toMatchObject({ pending: 0, conflicts: 0 })
+  const persisted = (await new SessionStore(writer.open).plans()).find(p => p.id === plan.id)!
+  expect(persisted).toEqual(plan)
+  await expect(writer.local.savePlan(persisted, [{ ...plan.exercises[0], instructions: cue + 'a' }])).rejects.toThrow(/completed.*65,537/)
+  const completed = await writer.local.complete(perform(persisted))
+  expect(bytes(completed)).toBe(65_536)
+  await writer.run()
+  expect(await writer.sync.summary()).toMatchObject({ pending: 0, conflicts: 0 })
+  const reader = await device(model)
+  await reader.run()
+  expect(await reader.local.plans()).toContainEqual(plan)
+  expect(await reader.local.list()).toEqual([completed])
+  for (const period of ['day', 'week'] as const) {
+    const report = await readTrainingReport(reader.open, period, date, localPersonId)
+    expect(report.sheets.rows).toEqual([['CURRENT WEEK', date, 'Tue', 'Goblet squat', '20 lb×8', '20 lb×8', '', '', '', '', '', cue]])
+  }
+})
+
+test('preserves oversized local history and its actuals through explicit correction, conflict recovery and sync', async () => {
+  const model = new Model(), writer = await device(model)
+  await writer.run()
+  const plan = importedPlan({ date: monday, weekday: 1 }, [{
+    name: 'Press', instructions: '漢'.repeat(22_000), targets: [{ kind: 'weight', pounds: 20, reps: 8 }],
+  }])
+  const actual = { kind: 'weight', pounds: 22.5, reps: 10 } as const
+  const logged = recordSet(startGuidedWorkout(plan, monday), actual, true)
+  await expect(writer.local.complete(logged)).rejects.toThrow(/confirm a local-only save/)
+  expect(await writer.local.list()).toEqual([])
+  const original = await writer.local.complete(logged, true)
+  await writer.run()
+  const [blocked] = (await writer.sync.view()).conflicts
+  expect(blocked.code).toBe('PAYLOAD_EXCEEDS_SERVER_LIMIT')
+  await expect(writer.sync.resolve(blocked.id, blocked.generation, 'local')).rejects.toThrow(/still over/)
+  expect(await writer.local.list()).toEqual([original])
+  const corrected = await writer.local.correctResults(original, [{ exerciseIndex: 0, instructions: 'Pause.' }])
+  expect((await writer.sync.backups()).some(copy => same(copy.sessions, [original]))).toBe(true)
+  await expect(writer.local.correctResults(corrected, [{ exerciseIndex: 0, feedback: { painNotes: '漢'.repeat(22_000) } }])).rejects.toThrow(/corrections exceed/)
+  const [current] = (await writer.sync.view()).conflicts
+  await writer.sync.resolve(current.id, current.generation, 'local')
+  await writer.run()
+  const reader = await device(model)
+  await reader.run()
+  expect(await reader.local.list()).toEqual([corrected])
+  expect(corrected.exercises[0].sets).toEqual([actual])
+  expect((await readTrainingReport(reader.open, 'week', monday, localPersonId)).sheets.rows[0][5]).toBe('22.5 lb×10')
+})
+
+test('week imports keep exercise instructions in the offline outbox through V2 recovery and independent readback', async () => {
+  const model = new Model(), writer = await device(model)
+  await writer.run()
+  const offline = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+  const traffic = model.requests.length
+  const workouts = [monday, sunday].map((date, index) => {
+    const plan = createPlan({ ...demoPlan, name: `Imported plan ${index + 1}`, demo: false, weekday: index ? 0 : 1, workoutDate: date,
+      exercises: [{ ...demoPlan.exercises[0], instructions: `Brace before set ${index + 1}.\nPause at the bottom.` }] })
+    return { plan, destination: inspectSheetsOccurrence({ date, weekday: plan.weekday }, [], []) }
+  })
+  try {
+    await writer.local.saveImportedWeek(workouts)
+    await writer.run()
+    expect(model.requests).toHaveLength(traffic)
+  } finally { offline.mockRestore() }
+  const local = await new SessionStore(writer.open).plans()
+  expect(local).toEqual(expect.arrayContaining(workouts.map(({ plan }) => plan)))
+  const queued = (await writer.sync.view()).pending
+  expect(queued).toHaveLength(2)
+
+  model.policy = { revision: 2, minReader: 1, minWriter: 2 }
+  await writer.run()
+  expect(model.requests.slice(traffic).length).toBeGreaterThan(0)
+  expect(model.requests.slice(traffic).every(exchange => exchange.protocolVersion === 2 && !exchange.changes.length)).toBe(true)
+  expect((await writer.sync.view()).pending).toEqual(queued)
+
+  model.policy = { revision: 3, minReader: 2, minWriter: 2 }
+  model.genericWrites = true
+  model.dropWrite = 2
+  await writer.run()
+  expect((await writer.sync.settings()).error).toMatch(/Could not reach/)
+  await writer.run()
+  expect(await writer.sync.summary()).toMatchObject({ pending: 0, conflicts: 0 })
+  const reader = await device(model)
+  await reader.run()
+  expect(await reader.local.plans()).toEqual(local)
+  expect(model.snapshots.filter(snapshot => workouts.some(({ plan }) => plan.id === snapshot.recordId))).toHaveLength(2)
+})
+
+test('an offline recurring swap survives a writer freeze and an interrupted V2 upload and appears on an independent device', async () => {
+  const model = new Model(), writer = await device(model)
+  const tuesday = '2026-11-24'
+  const series = { ...demoPlan, exercises: demoPlan.exercises.map(exercise => ({ ...exercise, coachNotes: 'Control the lowering' })),
+    extensions: { future: { opaque: 1 } } }
+  const dated = { ...demoPlan, id: 'sync-swap-tuesday', name: 'Tuesday technique', weekday: 2, demo: false, workoutDate: tuesday } as const
+  await writer.local.ensurePlan(series)
+  await writer.local.schedulePlan(dated)
+  await writer.sync.tag('plan', series.id, [{ personId: person.id, role: 'subject' }])
+  await writer.run()
+  expect(model.requests.some(exchange => exchange.protocolVersion === 1 && exchange.changes.length > 0)).toBe(true)
+  expect(await writer.sync.summary()).toMatchObject({ pending: 0, conflicts: 0 })
+
+  const preview = reviewPlanMove(series.id, monday, tuesday, await writer.local.plans(), [])
+  if (!('review' in preview)) throw new Error('Expected an available swap.')
+  const offline = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+  const offlineTraffic = model.requests.length
+  try {
+    await writer.local.movePlan(preview.review)
+    await writer.run()
+    expect(model.requests).toHaveLength(offlineTraffic)
+  } finally { offline.mockRestore() }
+  const local = await new SessionStore(writer.open).plans()
+  const queued = (await writer.sync.view()).pending
+  const moved = local.find(plan => plan.workoutDate === tuesday)!
+  expect(moved).toEqual({ ...series, id: expect.any(String), workoutDate: tuesday })
+  expect(queued).toHaveLength(3)
+  expect(queued.find(row => row.recordId === moved.id)?.people).toEqual([{ personId: person.id, role: 'subject' }])
+  expect(local).toContainEqual({ ...series, excludedDates: [monday] })
+  expect(local).toContainEqual({ ...dated, workoutDate: monday })
+
+  model.policy = { revision: 2, minReader: 1, minWriter: 2 }
+  await writer.run()
+  expect(model.requests.slice(offlineTraffic).length).toBeGreaterThan(0)
+  expect(model.requests.slice(offlineTraffic).every(exchange => exchange.protocolVersion === 2 && exchange.changes.length === 0)).toBe(true)
+  expect((await writer.sync.view()).pending).toEqual(queued)
+
+  model.policy = { revision: 3, minReader: 2, minWriter: 2 }
+  model.genericWrites = true
+  model.dropWrite = 2
+  await writer.run()
+  expect((await writer.sync.view()).pending.every(row => row.dispatched === 2)).toBe(true)
+  expect((await writer.sync.settings()).error).toMatch(/Could not reach/)
+  await writer.run()
+  expect(await writer.sync.summary()).toMatchObject({ pending: 0, conflicts: 0 })
+  for (const row of queued) {
+    expect(model.outcomes.get(row.id)?.result.status).toBe('accepted')
+    expect(model.snapshots.filter(snapshot => snapshot.recordId === row.recordId && same(snapshot.value, row.value))).toHaveLength(1)
+  }
+
+  const reader = await device(model)
+  await reader.run()
+  expect((await reader.sync.settings()).deviceId).not.toBe((await writer.sync.settings()).deviceId)
+  expect(await reader.local.plans()).toEqual(local)
+  expect(await reader.local.list()).toEqual([])
+  const week = buildWeek(monday, await reader.local.plans(), [])
+  expect(week[0].workouts.map(({ plan }) => plan)).toEqual([{ ...dated, workoutDate: monday }])
+  expect(week[1].workouts.map(({ plan }) => plan)).toEqual([moved])
+  expect(buildWeek('2026-11-30', local, [])[0].workouts.map(({ plan }) => plan.id)).toEqual([series.id])
+})
+
+test.each([{ action: 'move', swap: false }, { action: 'swap', swap: true }])(
+  'a $action rejects an oversized recurring exclusion even when the dated copy fits', async ({ swap }) => {
+    const model = new Model(), writer = await device(model)
+    const tuesday = '2026-11-24'
+    const earlierExclusions = ['2026-11-09', '2026-11-16']
+    const exercise = { ...demoPlan.exercises[0], instructions: 'Lower slowly. '.repeat(2_000) }
+    const series: Plan = { ...demoPlan, id: crypto.randomUUID(), name: 'Monday strength', demo: false,
+      excludedDates: earlierExclusions, exercises: [exercise],
+    }
+    const bytes = (plan: Plan) => new TextEncoder().encode(JSON.stringify(plan)).length
+    exercise.instructions += 'a'.repeat(syncRecordByteLimit - bytes(series))
+    const excludedDates = [...earlierExclusions, monday]
+    const occurrence = { ...series, workoutDate: tuesday }
+    delete occurrence.excludedDates
+    expect(bytes(series)).toBe(syncRecordByteLimit)
+    const overflow = bytes({ ...series, excludedDates }) - syncRecordByteLimit
+    expect(overflow).toBe(13)
+    expect(bytes(occurrence)).toBeLessThanOrEqual(syncRecordByteLimit)
+
+    await writer.local.ensurePlan(series)
+    const dated = createPlan({ ...demoPlan, name: 'Tuesday technique', weekday: 2, demo: false, workoutDate: tuesday })
+    if (swap) await writer.local.schedulePlan(dated)
+    await writer.run()
+    expect(model.snapshots).toContainEqual(expect.objectContaining({ recordId: series.id, value: series }))
+    const before = await writer.sync.view()
+    expect(before).toMatchObject({ pending: [], conflicts: [] })
+    async function review() {
+      const preview = reviewPlanMove(swap ? dated.id : series.id, swap ? tuesday : monday, swap ? monday : tuesday,
+        await writer.local.plans(), [])
+      if (!('review' in preview)) throw new Error('Expected an available move or swap.')
+      return preview.review
+    }
+
+    await expect(writer.local.movePlan(await review())).rejects.toThrow(/Monday strength.*65,536-byte sync limit/u)
+    expect(await writer.sync.view()).toEqual(before)
+    const traffic = model.requests.length
+    await writer.run()
+    expect(model.requests.slice(traffic).filter(exchange => exchange.changes.length)).toEqual([])
+    const reader = await device(model)
+    await reader.run()
+    expect(await reader.local.plans()).toEqual(before.plans)
+
+    const shortened = await writer.local.savePlan(series, [{ ...exercise, instructions: 'Pause.' }])
+    const result = await writer.local.movePlan(await review())
+    const updatedSeries = { ...shortened, excludedDates }
+    expect(bytes(updatedSeries)).toBeLessThan(syncRecordByteLimit)
+    expect(result.plans).toContainEqual(updatedSeries)
+    await writer.run()
+    await reader.run()
+    expect(await writer.sync.summary()).toMatchObject({ pending: 0, conflicts: 0 })
+    expect(await reader.local.plans()).toEqual(await writer.local.plans())
+    expect(await reader.local.plans()).toContainEqual(updatedSeries)
+  },
+)
+
+function oversizedInstructions(plan: Plan): Plan {
+  const exercise = { ...plan.exercises[0], instructions: '\u6f22'.repeat(22_000) }
+  return { ...plan, exercises: [exercise, ...plan.exercises.slice(1)] }
+}
+
+async function saveLegacyPlanEdit(open: () => Promise<IDBDatabase>, plan: Plan) {
+  // Model a save from the version that accepted oversized edits into the outbox.
+  await transaction(open, allStores, 'readwrite', async tx => {
+    await request(tx.objectStore('plans').put(plan))
+    await enqueue(tx, 'plan', plan)
+  })
+}
+
+test.each([{ legacy: false, scenario: 'a newly rejected' }, { legacy: true, scenario: 'a legacy queued' }])(
+  'an offline move after $scenario oversized recurring edit keeps both dates consistent on an independent device', async ({ legacy }) => {
+    const model = new Model(), writer = await device(model), reader = await device(model)
+    const tuesday = '2026-11-24'
+    const series: Plan = { ...demoPlan, id: crypto.randomUUID(), name: 'Monday technique', demo: false }
+    await writer.local.ensurePlan(series)
+    await writer.run()
+    await reader.run()
+    expect(await reader.local.plans()).toEqual([series])
+    const oversized = oversizedInstructions(series)
+    const offline = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    const traffic = model.requests.length
+    const restarted = new SessionStore(writer.open)
+    const review = async () => {
+      const preview = reviewPlanMove(series.id, monday, tuesday, await restarted.plans(), [])
+      if (!('review' in preview)) throw new Error('Expected an available move.')
+      return preview.review
+    }
+    let shortened!: Plan
+    try {
+      if (legacy) await saveLegacyPlanEdit(writer.open, oversized)
+      else {
+        const before = await writer.sync.view()
+        await expect(writer.local.savePlan(series, oversized.exercises)).rejects.toThrow(/65,536-byte sync limit.*Shorten/u)
+        expect(await writer.sync.view()).toEqual(before)
+      }
+      shortened = await restarted.savePlan(legacy ? oversized : series, [
+        { ...series.exercises[0], instructions: 'Brace before each rep.' }, ...series.exercises.slice(1),
+      ])
+      expect(await restarted.plans()).toEqual([shortened])
+      if (legacy) {
+        const before = await writer.sync.view()
+        expect(before.conflicts).toEqual([])
+        expect(before.pending).toHaveLength(2)
+        await expect(restarted.movePlan(await review())).rejects.toThrow(/pending edit.*Monday technique.*Keep local version/u)
+        expect(await writer.sync.view()).toEqual(before)
+        const week = buildWeek(monday, await restarted.plans(), [])
+        expect(week[0].workouts.map(({ plan }) => plan)).toEqual([shortened])
+        expect(week[1].workouts).toEqual([])
+      } else await restarted.movePlan(await review())
+      await writer.run()
+      expect(model.requests).toHaveLength(traffic)
+    } finally { offline.mockRestore() }
+
+    if (legacy) {
+      await writer.run()
+      await reader.run()
+      const week = buildWeek(monday, await reader.local.plans(), [])
+      expect(week[0].workouts.map(({ plan }) => plan)).toEqual([series])
+      expect(week[1].workouts).toEqual([])
+      const [conflict] = (await writer.sync.view()).conflicts
+      expect(conflict).toMatchObject({ code: 'PAYLOAD_EXCEEDS_SERVER_LIMIT', local: shortened })
+      await writer.sync.resolve(conflict.id, conflict.generation, 'local')
+      await writer.run()
+      const preserved = (await writer.sync.backups()).find(backup => backup.reason === `Conflict resolution: keep local for ${conflict.id}`)
+      expect(preserved?.outbox.map(row => row.value)).toEqual(expect.arrayContaining([oversized, shortened]))
+      await restarted.movePlan(await review())
+    }
+    await writer.run()
+    await reader.run()
+    expect(await writer.sync.summary()).toMatchObject({ pending: 0, conflicts: 0 })
+    const remote = await reader.local.plans()
+    expect(remote).toEqual(await restarted.plans())
+    const week = buildWeek(monday, remote, [])
+    expect(week[0].workouts).toEqual([])
+    expect(week[1].workouts.map(({ plan }) => plan)).toEqual([{ ...shortened, id: expect.any(String), workoutDate: tuesday }])
+    expect(buildWeek('2026-11-30', remote, [])[0].workouts.map(({ plan }) => plan.id)).toEqual([series.id])
+  },
+)
+
+test('a week replacement stops before saving any day when a dated plan has an oversized queued successor', async () => {
+  const model = new Model(), writer = await device(model), reader = await device(model)
+  const dated = createPlan({ ...demoPlan, name: 'Sunday technique', weekday: 0, demo: false, workoutDate: sunday })
+  await writer.local.schedulePlan(dated)
+  await writer.run()
+  const offline = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+  const newMonday = createPlan({ ...demoPlan, name: 'Monday technique', workoutDate: monday, demo: false })
+  let workouts!: Parameters<SessionStore['saveImportedWeek']>[0]
+  try {
+    const valid = await writer.local.savePlan(dated, dated.exercises.slice(0, 1))
+    const oversized = oversizedInstructions(valid)
+    await saveLegacyPlanEdit(writer.open, oversized)
+    const shortened = await writer.local.savePlan(oversized, [{ ...valid.exercises[0], instructions: 'Pause each rep.' }])
+    const replacement = { ...shortened, exercises: [{ ...shortened.exercises[0], instructions: 'Use a smooth tempo.' }] }
+    workouts = [newMonday, replacement].map(plan => ({
+      plan, destination: inspectSheetsOccurrence({ date: plan.workoutDate!, weekday: plan.weekday }, [shortened], []),
+    }))
+    const before = await writer.sync.view()
+    expect(before.conflicts).toEqual([])
+    expect(before.pending.find(row => same(row.value, oversized))).toMatchObject({ after: expect.any(String) })
+    await expect(writer.local.saveImportedWeek(workouts)).rejects.toThrow(/pending edit.*2026-11-29.*Keep local version/u)
+    expect(await writer.sync.view()).toEqual(before)
+  } finally { offline.mockRestore() }
+
+  await writer.run()
+  await reader.run()
+  const [conflict] = (await writer.sync.view()).conflicts
+  expect(conflict?.code).toBe('PAYLOAD_EXCEEDS_SERVER_LIMIT')
+  expect(await reader.local.plans()).toEqual([{ ...dated, exercises: dated.exercises.slice(0, 1) }])
+  await writer.sync.resolve(conflict.id, conflict.generation, 'local')
+  await writer.local.saveImportedWeek(workouts)
+  await writer.run()
+  await reader.run()
+  expect(await writer.sync.summary()).toMatchObject({ pending: 0, conflicts: 0 })
+  expect(await reader.local.plans()).toEqual(expect.arrayContaining(workouts.map(({ plan }) => plan)))
+  expect(await reader.local.plans()).toHaveLength(2)
 })
 
 test('journal consent is scoped, V2 replays the identical write, concurrent edits merge and tombstones stay deleted', async () => {

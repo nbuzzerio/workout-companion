@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { getGuide, guideSteps, movePastSkipped, movePrevious, readActual, recordFeedback, recordSet, setActual, skipSets, type WorkoutDraft } from './guided-workout'
 import { ExerciseFeedbackFields, ExerciseFeedbackSummary } from './ExerciseFeedback'
+import { ExerciseInstructions } from './ExerciseInstructions'
 import { ExerciseProgression } from './ExerciseProgression'
 import { GoogleSheetsExport } from './GoogleSheetsExport'
 import { PerformanceFields } from './PerformanceFields'
@@ -52,8 +53,9 @@ export function GuidedWorkout({ draft, day, history, busy, error, journal, onCha
         <button type="button" className="primary" disabled={busy} onClick={onFinish}>Finish Workout</button>
       </div>}
       {journal}
-      {session.exercises.map((exercise, index) => (!completed || guide.sets[index].length > 0 || exercise.feedback) && <section className="summary-exercise" key={index}>
+      {session.exercises.map((exercise, index) => (!completed || guide.sets[index].length > 0 || exercise.feedback || exercise.instructions) && <section className="summary-exercise" key={index}>
         <h3>{exercise.name}</h3>
+        <ExerciseInstructions instructions={exercise.instructions} name={exercise.name} />
         <ol>{guide.sets[index].map(({ target, outcome, prefillSource }, setIndex) => <li key={setIndex}>
           <span className="summary-set">Set {setIndex + 1}</span>
           <div>{prefillSource === 'copied' || !outcome ? `Completion unverified · ${formatSet(target)}`
@@ -95,6 +97,7 @@ export function GuidedWorkout({ draft, day, history, busy, error, journal, onCha
       <progress aria-label="Sets recorded or skipped" value={steps.filter(item => setActual(item) || item.outcome?.status === 'skipped').length} max={steps.length} />
     </div>
     <h2 id="guided-exercise" ref={heading} tabIndex={-1}>{exercise.name}</h2>
+    <ExerciseInstructions key={exercise.id} instructions={exercise.instructions} />
     <dl className="set-target">
       <div><dt>{step.prefillSource ? 'Set prefill' : 'Planned target'}</dt><dd>{formatSet(step.target)}</dd></div>
     </dl>

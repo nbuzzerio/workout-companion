@@ -40,6 +40,13 @@ function operation(p: Pending, base: string | null, resurrect = false): Mutation
   const put = { ...common, type: 'put' as const, schemaVersion: 1 as const, people: p.people, resurrect }
   return p.kind === 'journal' ? { ...put, kind: p.kind, value: journalValueSchema.parse(p.value) } : { ...put, kind: p.kind, value: p.value as WorkoutValue }
 }
+export const syncRecordByteLimit = 65_536
+export function syncRecordBytes(value: Value) {
+  return new TextEncoder().encode(JSON.stringify(value)).length
+}
+export function exceedsSyncRecordByteLimit(value: Value) {
+  return syncRecordBytes(value) > syncRecordByteLimit
+}
 export async function enqueue(tx: IDBTransaction, kind: Kind, value: Value | null, recordId = value!.id, people?: Association[], resurrect = false) {
   const key = keyOf(kind, recordId)
   const meta = await request(tx.objectStore('syncMeta').get(key)) as Meta | undefined
@@ -247,7 +254,7 @@ export class SyncStore {
           }
         }
         const size = new TextEncoder().encode(JSON.stringify(p.operation)).length
-        if (size > 750_000 || (p.value && new TextEncoder().encode(JSON.stringify(p.value)).length > 65536)) {
+        if (size > 750_000 || (p.value && exceedsSyncRecordByteLimit(p.value))) {
           await conflict(tx, p.kind, p.recordId, 'PAYLOAD_EXCEEDS_SERVER_LIMIT', meta?.server ?? null); continue
         }
         if (ops.length === 16 || bytes + size > 750_000) break; ops.push(p.operation!); bytes += size
@@ -460,6 +467,9 @@ export class SyncStore {
         else if (!row && !queue.length && server && !server.deleted) await install(tx, server)
         await request(tx.objectStore('syncMeta').put({ id: key, version: server?.serverVersion ?? null, people: row ? old?.people ?? [] : server?.people ?? [], deleted: server?.deleted ?? false, receipts: old?.receipts, ...(server ? { server } : {}), ...(kind === 'journal' && { journalLinked: true }) } satisfies Meta))
       }
+      // A restored service invalidates both cursors. A fallback V1 writer must not
+      // re-enter recovery on the first upload after the user reviewed the V2 snapshot.
+      if (s.phase === 'recovery' && s.stageProtocol === 2) s.cursor = null
       if (s.stageProtocol === 2) s.v2Cursor = s.stageCursor ?? null
       else s.cursor = s.stageCursor ?? null
       s.phase = 'ready'; s.stageComplete = false; s.error = undefined; s.catchUpPending = true
@@ -473,6 +483,9 @@ export class SyncStore {
       if (!c || c.generation !== generation) throw new Error('This comparison changed. Review the latest versions again.')
       const prior = await request(tx.objectStore('syncMeta').get(id)) as Meta | undefined
       if (prior?.opaque) throw new Error('Update Workout to review this server record. Both copies are retained.')
+      if (choice === 'local' && c.local && exceedsSyncRecordByteLimit(c.local)) {
+        throw new Error('This copy is still over the 65,536-byte sync limit. Shorten it on this device before choosing Keep local version.')
+      }
       if (choice === 'local' && c.kind === 'journal' && (!prior?.journalLinked || c.current?.deleted)) throw new Error('This journal copy stays private or has a server deletion. Review the preserved copies.')
       await backup(tx, `Conflict resolution: keep ${choice} for ${id}`)
       for (const p of await all<Pending>(tx, 'syncOutbox')) if (p.key === id) await request(tx.objectStore('syncOutbox').delete(p.id))

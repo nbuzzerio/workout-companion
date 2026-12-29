@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import fixture from '../tests/fixtures/training-reports.json'
 import { recordFeedback, recordSet, skipSets, startGuidedWorkout } from './guided-workout'
-import { sheetsHeaders, sheetsRows, sheetsTsv } from './sheets-export'
+import { sheetsExportTsv, sheetsRows } from './sheets-export'
 import { sessionSchema } from './sync'
 import { createSession, demoPlan, type Plan, type Session } from './workouts'
 
@@ -38,9 +38,9 @@ test('exports exact TSV in workout order with original targets, recorded sets, s
   const snapshot = structuredClone(session)
 
   const rows = sheetsRows(session, 'Mon')
-  const withHeaders = sheetsTsv([sheetsHeaders, ...rows])
+  const withHeaders = sheetsExportTsv(rows, true)
   expect(withHeaders).toBe([
-    '.\tDate\tDay\tExercise\tTarget\tActual\tRIR\tMobility\tPain/Notes\tCoach Notes\tMuscle Targets',
+    '.\tDate\tDay\tExercise\tTarget\tActual\tRIR\tMobility\tPain/Notes\tCoach Notes\tMuscle Targets\tExercise Instructions',
     ...[
     'CURRENT WEEK\t2026-11-18\tMon\tDB Deadlift\t46 lb×10 | 55 lb×10 | 63 lb×10 | 72 lb×8\t46 lb×10 | 55 lb×8 | 63 lb×8 | Skipped (Fatigue)\t4+\t🟡 Tight\tLeft side sore No pain\tSlow the lowering',
     'CURRENT WEEK\t2026-11-18\tMon\tLeg Extension\tP9×12 | P10×10\tP9×11 per side | P10×9\t0\t🟢 Great\t\t',
@@ -50,11 +50,11 @@ test('exports exact TSV in workout order with original targets, recorded sets, s
     'CURRENT WEEK\t2026-11-18\tMon\tLunge\tBodyweight×6 per side\tBodyweight×5 per side\t\t\t\t',
     'CURRENT WEEK\t2026-11-18\tMon\tWalk\t0.5 mi in 8:00\t0.6 mi in 9:15\t\t\t\t',
     'CURRENT WEEK\t2026-11-18\tMon\tOptional Cooldown\t\t\t\t\t\t',
-    ].map(row => `${row}\t`),
+    ].map(row => `${row}\t\t`),
   ].join('\n'))
   expect(rows).toHaveLength(8)
-  expect(withHeaders.split('\n').map(row => row.split('\t').length)).toEqual(Array(9).fill(11))
-  expect(sheetsTsv(rows)).toBe(withHeaders.split('\n').slice(1).join('\n'))
+  expect(withHeaders.split('\n').map(row => row.split('\t').length)).toEqual(Array(9).fill(12))
+  expect(sheetsExportTsv(rows, false)).toBe(withHeaders.split('\n').slice(1).join('\n'))
   expect(session).toEqual(snapshot)
 })
 
@@ -66,7 +66,7 @@ test('keeps legacy actuals and uses a historical prescription only when present'
   session.exercises[1].sets = [{ kind: 'machine', position: 'P10', reps: 10 }]
 
   const rows = sheetsRows(session, 'Thu')
-  expect(rows[0]).toEqual(['CURRENT WEEK', '2024-02-29', 'Thu', 'DB Deadlift', '', '0 lb×0', '', '', '', '', ''])
+  expect(rows[0]).toEqual(['CURRENT WEEK', '2024-02-29', 'Thu', 'DB Deadlift', '', '0 lb×0', '', '', '', '', '', ''])
   expect(rows[1].slice(4, 6)).toEqual(['P9×12 per side', 'P10×10'])
 })
 
@@ -87,7 +87,7 @@ test('exports only the explicitly confirmed actual from the finished legacy base
   expect(sheetsRows({ ...session, status: 'completed' }, 'Mon')[0].slice(4, 6)).toEqual(['', ''])
 })
 
-test('flattens embedded tabs and line breaks in every free text column and neutralizes formula prefixes', () => {
+test('flattens embedded tabs and line breaks in legacy free text columns and neutralizes formula prefixes', () => {
   const session = startGuidedWorkout({
     ...demoPlan,
     exercises: [{
@@ -98,16 +98,16 @@ test('flattens embedded tabs and line breaks in every free text column and neutr
   const recorded = recordSet(session, { kind: 'freeform', value: '\u200b@SUM(1,2)\tactual' }, true)
   const finished = recordFeedback(recorded, 0, { painNotes: '-1\r\npain', coachNotes: '+1\tcoach' })
   finished.status = 'completed'
-  const tsv = sheetsTsv(sheetsRows(finished, 'Mon'))
+  const tsv = sheetsExportTsv(sheetsRows(finished, 'Mon'), false)
   expect(tsv.split('\n')).toHaveLength(1)
   expect(tsv.split('\t')).toEqual([
     'CURRENT WEEK', '2026-11-16', 'Mon', "' =1+1 Press",
-    "' ＋2 target", "'\u200b@SUM(1,2) actual", '', '', "'-1 pain", "'+1 coach", '',
+    "' ＋2 target", "'\u200b@SUM(1,2) actual", '', '', "'-1 pain", "'+1 coach", '', '',
   ])
 })
 
 test('an unset result is blank and a leading quote remains literal', () => {
   const session = startGuidedWorkout(demoPlan, '2026-11-16')
   const edited = recordFeedback(session, 0, { coachNotes: '"quoted note" with\ttab' })
-  expect(sheetsRows(edited, 'Mon')[0].slice(5)).toEqual(['', '', '', '', `'"quoted note" with tab`, ''])
+  expect(sheetsRows(edited, 'Mon')[0].slice(5)).toEqual(['', '', '', '', `'"quoted note" with tab`, '', ''])
 })

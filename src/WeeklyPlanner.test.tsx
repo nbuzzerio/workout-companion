@@ -4,8 +4,9 @@ import { afterEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { draftKey, startGuidedWorkout } from './guided-workout'
 import { openDatabase, SessionStore } from './storage'
+import { reviewPlanMove } from './plan-move'
 import { type Snapshot } from './sync'
-import { SyncStore } from './sync-store'
+import { exceedsSyncRecordByteLimit, SyncStore, syncRecordByteLimit } from './sync-store'
 import { formatWeekRange, moveDate, reviewWeekReuse } from './weekly-planning'
 import { createSession, demoPlan, isStandardPerformance, plannedSets, type Performance, type Plan } from './workouts'
 
@@ -30,6 +31,240 @@ function storeForWeek() {
   const name = `weekly-${crypto.randomUUID()}`
   return new SessionStore(() => openDatabase(name))
 }
+
+test('cancels or moves the entire one-time plan and keeps its former override off the calendar on reload', async () => {
+  const store = storeForWeek()
+  await store.ensurePlan(demoPlan)
+  const plan = await store.schedulePlan({
+    ...demoPlan, id: 'sheets-2026-11-23-1', name: 'Monday technique', workoutDate: monday, demo: false,
+    exercises: [{ ...demoPlan.exercises[0], coachNotes: 'Pause at the bottom', musclesSource: 'glutes:high',
+      progressionId: 'shared-hinge', prescription: [{ kind: 'bodyweight', reps: 9, perSide: true }] }, demoPlan.exercises[1]],
+  })
+  const sync = new SyncStore(store.open)
+  const pending = (await sync.view()).pending
+  const first = render(<App store={store} />)
+  await waitFor(() => expect(tile(monday).disabled).toBe(false))
+  setField('Workout date', monday)
+  click('Move or swap workout')
+  setField('Destination date', tuesday)
+  expect(screen.getByText(/Only the listed recurring dates are skipped/)).toBeDefined()
+  click('Cancel')
+  expect(dateField().value).toBe(monday)
+  expect((await sync.view()).pending).toEqual(pending)
+  expect(await store.plans()).toEqual([demoPlan, plan])
+
+  click('Move or swap workout')
+  setField('Destination date', tuesday)
+  click('Move this occurrence')
+  await screen.findByText('Workout plan moved on this device.')
+  expect(dateField().value).toBe(tuesday)
+  expect(tile(monday).textContent).toContain('Rest day')
+  expect(tile(tuesday).textContent).toContain('Monday technique')
+  expect(await store.plans()).toEqual([{ ...demoPlan, excludedDates: [monday] }, { ...plan, workoutDate: tuesday }])
+  expect(await store.list()).toEqual([])
+
+  first.unmount()
+  render(<App store={store} />)
+  await waitFor(() => expect(tile(tuesday).textContent).toContain('Monday technique'))
+  click('Edit this date')
+  expect(screen.getByText('Pause at the bottom')).toBeDefined()
+  click('Cancel')
+  setField('Workout date', monday)
+  setField('Workout weekday', '1')
+  expect(screen.queryByRole('button', { name: 'Start Workout' })).toBeNull()
+  click('Import from Google Sheets')
+  setField('Paste Google Sheets cells', 'CURRENT WEEK\t\tMon\tReplacement hinge\t40 lbx8\t\t\t\t\t')
+  click('Preview import')
+  click('Review and edit exercises')
+  click('Confirm import')
+  await screen.findByText('Replacement hinge')
+  expect((await store.plans()).find(row => row.id === plan.id)).toEqual({ ...plan, workoutDate: tuesday })
+  expect((await store.plans()).find(row => row.workoutDate === monday)?.id).not.toBe(plan.id)
+
+  setField('Workout date', destinationMonday)
+  expect(screen.getByRole('heading', { name: demoPlan.name })).toBeDefined()
+})
+
+test('moving a Wednesday workout off Thursday leaves the Wednesday series and its pending edits untouched', async () => {
+  const store = storeForWeek()
+  const series: Plan = { ...demoPlan, weekday: 3, id: 'wed', name: 'Weekly Wednesday' }
+  await store.ensurePlan(series)
+  const dated = await store.saveImportedPlan({ ...series, id: 'wed-on-thu', workoutDate: '2026-11-26' })
+  const sync = new SyncStore(store.open)
+  const pending = async () => (await sync.view()).pending.filter(row => row.recordId === series.id)
+  const before = await pending()
+  const preview = reviewPlanMove(dated.id, dated.workoutDate!, friday, await store.plans(), [])
+  if (!('review' in preview)) throw new Error('Expected a move.')
+  expect(preview.review.exclusions).toEqual([])
+  await store.movePlan(preview.review)
+  expect(await pending()).toEqual(before)
+  expect(await store.plans()).toContainEqual(series)
+})
+
+test('requires an explicit one-occurrence swap and leaves both weekly series available the following week', async () => {
+  const store = storeForWeek()
+  await store.ensurePlan(demoPlan)
+  const recurring = { ...demoPlan, id: 'tuesday-series', weekday: 2, name: 'Tuesday strength', demo: false,
+    exercises: [{ ...demoPlan.exercises[0], coachNotes: 'Smooth lowering' }] } satisfies Plan
+  await store.ensurePlan(recurring)
+  render(<App store={store} />)
+  await waitFor(() => expect(tile(tuesday).disabled).toBe(false))
+  click('Move or swap workout')
+  setField('Destination date', monday)
+  expect(screen.getByText(/Tuesday strength moves to Monday/)).toBeDefined()
+  expect(screen.getByText(/DEMO Monday moves to Tuesday/)).toBeDefined()
+  expect(button('Swap these occurrences').disabled).toBe(false)
+  expect(await store.plans()).toEqual([demoPlan, recurring])
+  click('Swap these occurrences')
+  await screen.findByText('Workout plans swapped on this device.')
+  expect(tile(monday).textContent).toContain(recurring.name)
+  expect(tile(tuesday).textContent).toContain(demoPlan.name)
+  expect(tile(monday).textContent).not.toContain(demoPlan.name)
+  expect(tile(tuesday).textContent).not.toContain(recurring.name)
+  click('Edit this date')
+  expect(screen.getByText('Smooth lowering')).toBeDefined()
+  click('Cancel')
+  click('Next week')
+  expect(tile(destinationMonday).textContent).toContain(demoPlan.name)
+  expect(tile('2026-12-01').textContent).toContain(recurring.name)
+})
+
+test('names an oversized dated copy in the move preview and leaves both dates unchanged', async () => {
+  const store = storeForWeek()
+  const exercise = { ...demoPlan.exercises[0], instructions: '' }
+  const series = { ...demoPlan, exercises: [exercise, ...demoPlan.exercises.slice(1)] }
+  const bytes = new TextEncoder().encode(JSON.stringify(series)).length
+  exercise.instructions = 'a'.repeat(syncRecordByteLimit - bytes - 40)
+  expect(exceedsSyncRecordByteLimit({ ...series, excludedDates: [monday] })).toBe(false)
+  expect(exceedsSyncRecordByteLimit({ ...series, id: crypto.randomUUID(), workoutDate: friday })).toBe(true)
+  // Pre-existing plan from before the completion size check.
+  await store.ensurePlan(series)
+  const sync = new SyncStore(store.open)
+  render(<App store={store} />)
+  await waitFor(() => expect(tile(monday).disabled).toBe(false))
+  setField('Workout date', monday)
+  const pending = (await sync.view()).pending
+
+  click('Move or swap workout')
+  setField('Destination date', friday)
+  click('Move this occurrence')
+
+  expect((await screen.findByRole('alert')).textContent).toMatch(/DEMO Monday.*2026-11-27.*65,536-byte sync limit/u)
+  expect(screen.getByLabelText<HTMLInputElement>('Destination date').value).toBe(friday)
+  click('Cancel')
+  expect(tile(monday).textContent).toContain('DEMO Monday')
+  expect(tile(friday).textContent).toContain('Rest day')
+  expect(await store.plans()).toEqual([series])
+  expect((await sync.view()).pending).toEqual(pending)
+})
+
+test('keeps the recurring editor and its other edits open after an oversized instruction is rejected', async () => {
+  const store = storeForWeek()
+  const sync = new SyncStore(store.open)
+  render(<App store={store} />)
+  await waitFor(() => expect(tile(monday).disabled).toBe(false))
+  setField('Workout date', monday)
+  click('Edit recurring workout')
+  const disclosure = screen.getByText('Exercise instructions for DB Deadlift')
+  fireEvent.click(disclosure)
+  const instructionLabel = 'Exercise Instructions for DB Deadlift'
+  const oversized = '\u6f22'.repeat(22_000)
+  setField(instructionLabel, oversized)
+  setField('Exercise 2 name', 'Slow leg extension')
+  const before = await sync.view()
+
+  click('Save workout plan')
+  await screen.findByText(/65,536-byte sync limit.*Shorten/u)
+  expect(screen.getByLabelText<HTMLTextAreaElement>(instructionLabel).value.length).toBe(oversized.length)
+  expect(screen.getByLabelText<HTMLInputElement>('Exercise 2 name').value).toBe('Slow leg extension')
+  expect(await sync.view()).toEqual(before)
+
+  setField(instructionLabel, 'Brace before each rep.')
+  click('Save workout plan')
+  await screen.findByText('Workout plan saved.')
+  const [saved] = await store.plans()
+  expect(saved.exercises[0].instructions).toBe('Brace before each rep.')
+  expect(saved.exercises[1].name).toBe('Slow leg extension')
+})
+
+test('refreshes a changed preview and protects started and completed plans', async () => {
+  const store = storeForWeek()
+  const source = await store.schedulePlan({ ...demoPlan, id: 'source', workoutDate: tuesday, weekday: 2 })
+  render(<App store={store} />)
+  await waitFor(() => expect(button('Move or swap workout').disabled).toBe(false))
+  click('Move or swap workout')
+  setField('Destination date', friday)
+  expect(button('Confirm move').disabled).toBe(false)
+  const target = await act(() => store.schedulePlan({ ...source, id: 'target', name: 'Friday workout', workoutDate: friday, weekday: 5 }))
+  await screen.findByText('The plans changed. Review the latest plans to continue.')
+  expect(screen.queryByRole('button', { name: 'Confirm swap' })).toBeNull()
+  click('Review latest plans')
+  expect(button('Confirm swap').disabled).toBe(false)
+  const active = await act(() => store.save(createSession(target, friday)))
+  await screen.findByText(/A started or completed workout is saved on the destination date/)
+  expect(button('Confirm swap').disabled).toBe(true)
+  click('Cancel')
+  setField('Workout date', friday)
+  expect(screen.queryByRole('button', { name: 'Move or swap workout' })).toBeNull()
+  await act(() => store.complete(active))
+  await screen.findByText(/Training day.*Completed/)
+  expect(screen.queryByRole('button', { name: 'Move or swap workout' })).toBeNull()
+})
+
+test('chooses the swap partner when several workouts are scheduled and leaves the other plan in place', async () => {
+  const store = storeForWeek()
+  const source = await store.schedulePlan({ ...demoPlan, id: 'source', workoutDate: tuesday, weekday: 2 })
+  const first = await store.schedulePlan({ ...source, id: 'first', name: 'First workout', workoutDate: friday, weekday: 4 })
+  const second = await store.schedulePlan({ ...source, id: 'second', name: 'Second workout', workoutDate: friday, weekday: 5 })
+  render(<App store={store} />)
+  await waitFor(() => expect(button('Move or swap workout').disabled).toBe(false))
+  click('Move or swap workout')
+  setField('Destination date', friday)
+  expect(button('Confirm swap').disabled).toBe(true)
+  setField('Workout to swap', second.id)
+  expect(screen.getByText(/Second workout moves to Tuesday/)).toBeDefined()
+  click('Confirm swap')
+  await screen.findByText('Workout plans swapped on this device.')
+  expect(await store.plans()).toEqual(expect.arrayContaining([first, { ...second, workoutDate: tuesday }, { ...source, workoutDate: friday }]))
+})
+
+test('rechecks exact plans, late sessions and recovered drafts inside confirmation without writing a partial swap', async () => {
+  const store = storeForWeek()
+  const a = await store.schedulePlan({ ...demoPlan, id: 'one-time-a', workoutDate: tuesday, weekday: 2 })
+  const b = await store.schedulePlan({ ...demoPlan, id: 'one-time-b', workoutDate: friday, weekday: 5 })
+  const sync = new SyncStore(store.open)
+  function review(plans: Plan[]) {
+    const result = reviewPlanMove(a.id, tuesday, friday, plans, [])
+    if (!('review' in result)) throw new Error('Expected an available swap.')
+    return result.review
+  }
+  const original = review(await store.plans())
+  const revised = await store.savePlan(b, b.exercises.slice(0, 1))
+  const updated = review(await store.plans())
+  const before = (await sync.view()).pending
+  await expect(store.movePlan(original)).rejects.toThrow('Review the latest plans')
+  const draft = JSON.stringify({ session: startGuidedWorkout(a, tuesday) })
+  localStorage.setItem(draftKey, draft)
+  await expect(store.movePlan(updated)).rejects.toThrow('A workout draft is open')
+  expect(localStorage.getItem(draftKey)).toBe(draft)
+  localStorage.removeItem(draftKey)
+  expect((await sync.view()).pending).toEqual(before)
+  expect(await store.plans()).toEqual([a, revised])
+
+  const results = await Promise.allSettled([store.movePlan(updated), store.movePlan(updated)])
+  expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+  expect(results).toContainEqual({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('Review the latest plans') }) })
+  expect(await store.plans()).toEqual([{ ...a, workoutDate: friday }, { ...revised, workoutDate: tuesday }])
+
+  const reverse = reviewPlanMove(a.id, friday, tuesday, await store.plans(), [])
+  if (!('review' in reverse)) throw new Error('Expected an available swap.')
+  const prior = await store.complete(createSession(revised, tuesday))
+  const withHistory = await sync.view()
+  await expect(store.movePlan(reverse.review)).rejects.toThrow('Review the latest plans')
+  expect(await store.list()).toEqual([prior])
+  expect((await sync.view()).pending).toEqual(withHistory.pending)
+  expect(await store.plans()).toEqual(withHistory.plans)
+})
 
 test('keeps the selected date and workout together through date, week and saved plan navigation', async () => {
   const store = storeForWeek()
@@ -331,6 +566,7 @@ test('previews, copies and adjusts a week\'s targets while keeping occupied date
   expect(screen.getByLabelText<HTMLInputElement>('Split squat set 1 pounds').value).toBe('')
   const draft = JSON.parse(localStorage.getItem(draftKey)!)
   expect(draft.session).toMatchObject({ planId: copy.id, date: destinationMonday, exercises: [{ sets: [], feedback: { coachNotes: 'Pause at the bottom' } }] })
+  expect(draft.session.guidance.sets[0][0]).toEqual({ target: { kind: 'weight', pounds: 47.5, reps: 8 } })
   expect(draft.session.id).not.toBe(recorded.id)
   expect(await store.list()).toEqual(originalHistory)
 })

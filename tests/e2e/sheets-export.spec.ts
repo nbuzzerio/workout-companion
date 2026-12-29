@@ -1,16 +1,17 @@
 import { expect, test } from '@playwright/test'
+import { readFileSync } from 'node:fs'
 import { appConfig } from '../../config/app.ts'
 import { restoreNewDatabase, validateRecoveryExport } from '../../scripts/recover-workout.mjs'
 import savedSessions from '../fixtures/saved-session-sheets.json' with { type: 'json' }
 import { confirmAction } from '../support/confirmation.ts'
 
-const headers = '.\tDate\tDay\tExercise\tTarget\tActual\tRIR\tMobility\tPain/Notes\tCoach Notes\tMuscle Targets'
+const headers = '.\tDate\tDay\tExercise\tTarget\tActual\tRIR\tMobility\tPain/Notes\tCoach Notes\tMuscle Targets\tExercise Instructions'
 const date = '2026-11-18'
 const rows = [
   `CURRENT WEEK\t${date}\tMon\tDB Deadlift\t46 lb×10 | 55 lb×10 | 63 lb×10 | 72 lb×8\t46 lb×9 | Skipped | Skipped | Skipped\t4+\t🟡 Tight\tLeft side tired No pain\t'=1+1`,
   `CURRENT WEEK\t${date}\tMon\tLeg Extension\tP9×12 | P10×10\tP9×12 | Skipped\t\t🟢 Great\t\t`,
   `CURRENT WEEK\t${date}\tMon\tSeated Military Press\t20 lb×10\tSkipped (Time limit)\t\t🔴 Very tight\t\t`,
-].map(row => `${row}\t`).join('\n')
+].map(row => `${row}\t\t`).join('\n')
 
 test('previews and copies a completed workout, then re-exports it unchanged after reload', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
@@ -180,4 +181,80 @@ test('copies each completed session directly from history after reload and offer
   await expect(legacyCopy).toBeVisible()
   await page.getByRole('button', { name: 'Back to plan' }).click()
   await expect(guidedCopy).toBeVisible()
+})
+
+test('imports and swaps a week before logging sets and copying a Sunday-selected week', async ({ page, context }, testInfo) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.goto(appConfig.basePath)
+  const calendar = page.getByRole('navigation', { name: 'Workout calendar' })
+  const tile = (date: string) => calendar.getByRole('button').filter({ has: page.locator(`time[datetime="${date}"]`) })
+  const preview = page.getByRole('region', { name: 'Google Sheets preview' })
+  const readClipboard = () => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, '\n'))
+  const tuesday = '2031-04-08', thursday = '2031-04-10', sunday = '2031-04-13'
+  const fixture = readFileSync(new URL('../fixtures/sheets-export-week.tsv', import.meta.url), 'utf8').trimEnd()
+  await page.getByLabel('Workout date').fill(tuesday)
+  await page.getByRole('button', { name: 'Import from Google Sheets' }).click()
+  await page.getByLabel('Paste Google Sheets cells').fill(fixture)
+  await page.getByRole('button', { name: 'Preview import' }).click()
+  await expect(page.getByText('Selected week · 2031-04-07 through 2031-04-13')).toBeVisible()
+  await page.getByRole('button', { name: 'Review and edit exercises' }).click()
+  await page.getByRole('button', { name: 'Confirm week import' }).click()
+  await expect(page.getByText('Imported 3 workout plans.')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Move or swap workout' }).click()
+  await page.getByLabel('Destination date').fill(thursday)
+  await page.getByRole('button', { name: 'Confirm swap' }).click()
+  await expect(tile(tuesday)).toContainText(`Imported workout · Thu · ${thursday}`)
+  await expect(tile(thursday)).toContainText(`Imported workout · Tue · ${tuesday}`)
+  await page.getByRole('button', { name: 'Start Workout' }).click()
+  await page.getByText('Exercise instructions', { exact: true }).click()
+  await expect(page.getByText('Keep your full foot grounded.', { exact: true })).toBeVisible()
+  await expect(page.getByLabel('Goblet squat set 1 pounds')).toBeEmpty()
+  await page.getByLabel('Goblet squat set 1 reps').fill('8')
+  await page.getByLabel('Goblet squat set 1 pounds').fill('22.5')
+  await page.getByRole('button', { name: 'Next Set' }).click()
+  await expect(page.getByLabel('Goblet squat set 2 pounds')).toBeEmpty()
+  await page.getByRole('button', { name: 'Skip Set', exact: true }).click()
+  await page.getByRole('button', { name: 'Confirm Skip Set' }).click()
+  await confirmAction(page, 'Finish Workout')
+  await page.getByRole('button', { name: 'Export to Google Sheets' }).click()
+  await expect(preview.getByRole('cell', { name: '22.5 lb×8 | Skipped', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Back to plan' }).click()
+
+  await tile(sunday).click()
+  await page.getByRole('button', { name: 'Quick note' }).click()
+  await page.getByLabel('Quick observation').fill('Private synthetic Sunday note.')
+  await page.getByRole('button', { name: 'Save note' }).click()
+  await expect(page.getByText('Quick note saved.')).toBeVisible()
+  await page.getByRole('button', { name: 'Start Workout' }).click()
+  await page.getByLabel('Leg extension set 1 machine position').fill('P9')
+  await page.getByLabel('Leg extension set 1 reps').fill('12')
+  await expect(page.getByRole('progressbar')).toHaveAttribute('value', '0')
+  await page.getByRole('button', { name: 'Review Workout' }).click()
+  await confirmAction(page, 'Finish Workout')
+  await page.getByRole('button', { name: 'Back to plan' }).click()
+
+  const squat = ['CURRENT WEEK', thursday, 'Tue', 'Goblet squat', '20 lb×8 | 25 lb×6', '22.5 lb×8 | Skipped', '', '', '', '',
+    'quadriceps:high', 'Keep your full foot grounded.'].join('\t')
+  const extension = ['CURRENT WEEK', sunday, 'Sun', 'Leg extension', 'P9×12', 'P9×12', '', '', '', '', '', 'Keep a steady tempo.'].join('\t')
+  await page.getByRole('button', { name: 'Export Day' }).click()
+  const day = page.getByRole('dialog', { name: 'Daily report preview' })
+  await expect(day).toContainText('Private synthetic Sunday note.')
+  await day.getByRole('button', { name: 'Google Sheets (TSV)' }).click()
+  await preview.getByRole('button', { name: 'Copy Rows', exact: true }).click()
+  await expect(preview.getByRole('status')).toHaveText('Rows copied.')
+  expect(await readClipboard()).toBe(extension)
+  await day.getByRole('button', { name: 'Close', exact: true }).click()
+
+  await page.getByRole('button', { name: 'Export Week' }).click()
+  const week = page.getByRole('dialog', { name: 'Weekly report preview' })
+  await week.getByRole('button', { name: 'Google Sheets (TSV)' }).click()
+  await expect(preview).toContainText('2031-04-07 through 2031-04-13 (Monday–Sunday)')
+  await expect(preview.getByRole('row')).toHaveCount(3)
+  await preview.getByRole('button', { name: 'Copy With Headers' }).click()
+  await expect(preview.getByRole('status')).toHaveText('Rows and headers copied.')
+  expect(await readClipboard()).toBe([headers, squat, extension].join('\n'))
+  await testInfo.attach('Sunday-selected Sheets preview', { body: await page.screenshot(), contentType: 'image/png' })
+  await page.setViewportSize({ width: 320, height: 640 })
+  expect(await week.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
 })

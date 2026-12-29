@@ -37,15 +37,23 @@ export function workoutStatus(plan: Plan, date: string, sessions: Session[]) {
   return 'Planned'
 }
 
+export function recurringOn(plan: Plan, weekday: Plan['weekday'], date: string) {
+  return !plan.workoutDate && plan.weekday === weekday && !plan.excludedDates?.includes(date)
+}
+
+export function scheduledPlans(date: string, plans: Plan[]) {
+  const weekday = calendarWeekday(date)
+  const dated = plans.filter(plan => plan.workoutDate === date)
+  const recurring = dated.some(plan => plan.weekday === weekday) ? [] : plans.filter(plan => recurringOn(plan, weekday, date))
+  return [...dated, ...recurring]
+}
+
 export function buildWeek(anchor: string, plans: Plan[], sessions: Session[]) {
   const offset = (calendarWeekday(anchor) + 6) % 7
   return Array.from({ length: 7 }, (_, index) => moveDate(anchor, index - offset)).flatMap(date => {
     if (!date) return []
     const weekday = calendarWeekday(date)
-    const dated = plans.filter(plan => plan.workoutDate === date)
-    const recurring = plans.filter(plan => !plan.workoutDate && plan.weekday === weekday
-      && !dated.some(override => override.weekday === weekday))
-    const scheduled = [...dated, ...recurring]
+    const scheduled = scheduledPlans(date, plans)
     const saved = sessions.filter(row => row.date === date)
     const workouts = scheduled.map(plan => ({ plan, status: workoutStatus(plan, date, saved) }))
     return [{
@@ -67,7 +75,7 @@ export function selectDayPlan(day: WeekDay, planId?: string) {
     ?? options[0])?.plan
 }
 
-function weekStart(date: string) {
+export function weekStart(date: string) {
   if (moveDate(date, 0) !== date) return undefined
   return moveDate(date, -((calendarWeekday(date) + 6) % 7))
 }

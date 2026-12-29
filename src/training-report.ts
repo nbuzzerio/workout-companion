@@ -1,8 +1,9 @@
 import { journalRatings, localPersonId, type JournalEntry } from './journal'
 import { getGuide } from './guided-workout'
+import { sheetsRows } from './sheets-export'
 import { keyOf, type Association, type Kind, type Person } from './sync'
-import { buildWeek, hasTargets, matchesWorkout, weekdays } from './weekly-planning'
-import { formatSet, plannedSets, type ExerciseFeedback, type Plan, type Session } from './workouts'
+import { buildWeek, dayFor, hasTargets, matchesWorkout, weekdays } from './weekly-planning'
+import { formatSet, plannedSets, sessionWeekday, type ExerciseFeedback, type Plan, type Session } from './workouts'
 
 export type ReportPeriod = 'day' | 'week'
 export type ReportBlock =
@@ -26,6 +27,7 @@ export interface TrainingReport {
   filename: string
   blocks: ReportBlock[]
   markdown: string
+  sheets: { first: string; last: string; rows: ReturnType<typeof sheetsRows> }
 }
 
 const byId = (a: { id: string }, b: { id: string }) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0
@@ -70,6 +72,7 @@ function sessionReport(session: Session, plan: Plan | undefined) {
 
     const details = [
       ...(exercise.musclesSource ? [`Muscle targets: ${exercise.musclesSource}`] : []),
+      ...(exercise.instructions ? [`Exercise instructions: ${exercise.instructions}`] : []),
       ...feedbackDetails(exercise.feedback),
     ]
     if (!prescription?.length && !slots?.some(slot => !slot.prefillSource)) {
@@ -116,6 +119,7 @@ function plannedWorkout(plan: Plan): ReportBlock[] {
     ...list([
       ...plannedSets(exercise).map((target, index) => `Target set ${index + 1}: ${formatSet(target)}`),
       ...(exercise.musclesSource ? [`Muscle targets: ${exercise.musclesSource}`] : []),
+      ...(exercise.instructions ? [`Exercise instructions: ${exercise.instructions}`] : []),
       ...(exercise.coachNotes ? [`Coach notes: ${exercise.coachNotes}`] : []),
     ]),
   ])]
@@ -176,13 +180,18 @@ export function trainingReport({ period, date, personId, person, plans, sessions
   let recordedExercises = 0
   let completedSets = 0
   let unverifiedSets = 0
+  const rows: ReturnType<typeof sheetsRows> = []
   const dailyBlocks = days.flatMap(day => {
     const saved = scopedSessions.filter(session => session.date === day.date)
     const planned = day.workouts.map(({ plan }) => plan).filter(plan => hasTargets(plan)
       && !saved.some(session => matchesWorkout(session, plan, day.date)))
     const entry = journalByDate.get(day.date)
     const reports = saved.map(session => sessionReport(session, planById.get(session.planId)))
-    completedWorkouts += saved.filter(session => session.status === 'completed').length
+    const completed = saved.filter(session => session.status === 'completed')
+    completedWorkouts += completed.length
+    for (const session of completed) {
+      rows.push(...sheetsRows(session, dayFor(sessionWeekday(session, planById.get(session.planId)))))
+    }
     if (reports.some(report => report.completedSets > 0)) trainingDays++
     for (const report of reports) {
       recordedExercises += report.recordedExercises
@@ -212,7 +221,7 @@ export function trainingReport({ period, date, personId, person, plans, sessions
   }
   blocks.push(...dailyBlocks)
   return {
-    title, blocks, markdown: toMarkdown(blocks),
+    title, blocks, markdown: toMarkdown(blocks), sheets: { first, last, rows },
     filename: weekly ? `training-week-${first}-to-${last}.md` : `training-day-${first}.md`,
   }
 }

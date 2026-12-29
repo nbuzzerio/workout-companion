@@ -18,10 +18,13 @@ const id = recordIdSchema
 const numeric = z.number().finite().nonnegative()
 const exercise = z.object({
   id, progressionId: id.optional(), name: z.string().min(1), sets: z.array(standardPerformanceSchema).max(100),
-  prescription: z.array(performanceSchema).max(100).optional(), musclesSource: z.string().optional(),
+  prescription: z.array(performanceSchema).max(100).optional(), musclesSource: z.string().optional(), instructions: z.string().optional(),
 }).passthrough()
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v => { const d = new Date(`${v}T12:00:00Z`); return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === v })
-export const planSchema = z.object({ version: z.literal(1), id, name: z.string().min(1), weekday: weekdaySchema, demo: z.boolean(), exercises: z.array(exercise.extend({ coachNotes: z.string().optional() })).max(200), workoutDate: date.optional() }).passthrough()
+export const planSchema = z.object({ version: z.literal(1), id, name: z.string().min(1), weekday: weekdaySchema, demo: z.boolean(),
+  exercises: z.array(exercise.extend({ coachNotes: z.string().optional() })).max(200), workoutDate: date.optional(),
+  excludedDates: z.array(date).optional(),
+}).passthrough()
 export const sessionSchema = z.object({ version: z.literal(1), id, planId: id, planWeekday: weekdaySchema.optional(), actualsStartEmpty: z.literal(true).optional(), date, demo: z.boolean(), revision: numeric.int().safe(), status: z.enum(['active', 'completed']), exercises: z.array(exercise.extend({ feedback: exerciseFeedbackSchema.optional() })).max(200), guidance: guidanceSchema.optional() }).passthrough().refine(validGuidanceProgress)
 export const associationsSchema = z.array(z.object({ personId: z.uuid(), role: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/) }).strict()).max(64)
 export const snapshotFields = { recordId: id, value: z.unknown(), people: associationsSchema, deleted: z.boolean(), serverVersion: version, createdAt: z.string(), updatedAt: z.string(), updatedBy: z.uuid(), deviceId: z.uuid() }

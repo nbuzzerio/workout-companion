@@ -31,6 +31,8 @@ small { display: block; font-size: .68rem; font-weight: 450; margin-top: 4px; }
 .report-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin-bottom: 12px; }
 .report-heading h2 { font-size: 1.2rem; margin: 0; }
 .report-actions { align-items: start; }
+.report-formats { margin-bottom: 12px; }
+.report-formats button[aria-pressed="true"] { border-color: var(--accent); background: var(--hover); }
 .report-actions [role="status"]:not(:empty) { margin-top: 5px; color: var(--status-text); font-size: .85rem; }
 .report-fallback textarea {
   display: block; width: 100%; margin-top: 5px; resize: vertical; padding: 8px 10px;
@@ -299,6 +301,21 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .import-options legend { font-size: .8rem; font-weight: 700; }
 .import-preview ol { margin-top: 4px; padding-left: 22px; color: var(--muted); }
 .import-preview ol li { border: 0; padding: 2px 0; white-space: pre-wrap; }
+.import-workout { margin-block: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.import-workout h4 { margin: 0; }
+.import-range { font-weight: 650; }
+.import-day { display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.import-day strong { color: var(--accent); font-size: .9rem; }
+.import-preview .import-workout > p { margin: 6px 0 0; font-size: .88rem; }
+.import-workout summary, .exercise-instructions summary { cursor: pointer; padding-block: 10px; overflow-wrap: anywhere; }
+.import-workout summary { font-weight: 600; }
+.day-editor .import-workout > summary span { display: block; margin: 4px 0 0 1rem; color: var(--muted); font-size: .88rem; font-weight: 450; }
+.day-editor .import-workout > summary time { white-space: nowrap; }
+.import-workout > details > summary { color: var(--accent); }
+.import-preview .import-workout .plan-preview { margin-top: 0; }
+.import-preview .import-workout .plan-preview > li:last-child { border: 0; }
+.import-preview .import-workout .plan-preview > li { padding: 8px 0; }
+.exercise-instructions p, .sheets-table td:last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dated-plan .plan-preview span { white-space: pre-wrap; }
 .week-reuse input { max-width: 16rem; }
 .week-reuse-dates { margin-top: 16px; }

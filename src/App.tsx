@@ -1,9 +1,10 @@
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react'
 import { SessionStore } from './storage'
-import { assertDate, createPlan, demoPlan, formatSet, isStandardPerformance, plannedSets, sessionWeekday, validateSession, type PlanExercise, type Session, type Plan } from './workouts'
+import { assertDate, createPlan, demoPlan, formatSet, plannedSets, sessionWeekday, validateSession, type PlanExercise, type Session, type Plan } from './workouts'
 import { draftKey, getGuide, guideSteps, readActual, recordSet, recoverLegacyDraft, setActual, startGuidedWorkout, type ResultCorrection, type WorkoutDraft } from './guided-workout'
 import { GuidedWorkout } from './GuidedWorkout'
-import { DayWorkoutEditor } from './DayWorkoutEditor'
+import { DayWorkoutEditor, WorkoutPlanEditor } from './DayWorkoutEditor'
+import { ExerciseInstructions } from './ExerciseInstructions'
 import { DailyJournal, JournalEditor, type JournalContext } from './DailyJournal'
 import { localPersonId } from './journal'
 import { JournalStore } from './journal-store'
@@ -13,17 +14,20 @@ import { earlierWorkouts } from './exercise-progression'
 import { GoogleSheetsImport } from './GoogleSheetsImport'
 import { CopySessionForSheets } from './GoogleSheetsExport'
 import type { SheetsExercise } from './sheets-import'
+import { importedPlan, type SheetsOccurrence } from './sheets-week-import'
 import { RecordedResultsEditor } from './RecordedResultsEditor'
 import { PwaStatus } from './PwaStatus'
 import { SyncPanel } from './SyncPanel'
 import { AppearanceSetting } from './AppearanceSetting'
 import { ConfirmationDialog, type RequestConfirmation } from './ConfirmationDialog'
-import { SyncStore } from './sync-store'
+import { exceedsSyncRecordByteLimit, syncRecordBytes, syncRecordByteLimit, SyncStore } from './sync-store'
 import { same } from './sync'
 import { WeeklyPlanner } from './WeeklyPlanner'
 import { WeekReusePreview } from './WeekReusePreview'
+import { PlanMovePreview } from './PlanMovePreview'
+import { canMovePlan, type PlanMoveReview } from './plan-move'
 import { MuscleHeatmap } from './MuscleHeatmap'
-import { buildWeek, calendarWeekday, dayFor, formatDay, formatWeekRange, hasTargets, matchesWorkout, moveDate, selectDayPlan, weekdays, workoutStatus, type WeekReuseReview } from './weekly-planning'
+import { buildWeek, calendarWeekday, dayFor, formatDay, formatWeekRange, hasTargets, matchesWorkout, moveDate, recurringOn, selectDayPlan, weekdays, workoutStatus, type WeekReuseReview } from './weekly-planning'
 import { Rowing } from './rowing/Rowing'
 import './App.css'
 
@@ -35,7 +39,9 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 type ImportDestination = { date: string; weekday: Plan['weekday']; previous?: Plan; source?: Plan }
 type Editor = { kind: 'plan'; plan: Plan } | { kind: 'schedule'; plan: Plan; template?: Plan } | { kind: 'results'; session: Session }
   | ({ kind: 'journal' } & JournalContext)
-  | ({ kind: 'sheets' } & ImportDestination) | { kind: 'import'; plan: Plan; previous?: Plan } | { kind: 'reuse'; initialDate: string }
+  | { kind: 'move'; source: Plan; sourceDate: string }
+  | ({ kind: 'sheets' } & ImportDestination) | { kind: 'import'; plan: Plan; previous?: Plan }
+  | { kind: 'import-week'; workouts: { plan: Plan; destination: SheetsOccurrence }[] } | { kind: 'reuse'; initialDate: string }
 type Selection = { date: string; planId?: string; weekday?: Plan['weekday'] }
 
 function readRecovery(): { draft?: WorkoutDraft; error: string } {
@@ -211,20 +217,24 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
         prepared = recordSet(prepared, readActual(actual ?? current.target, draft.fields, prepared.actualsStartEmpty && !actual), false)
       }
     } catch (error) { setError((error as Error).message); return }
-    requestConfirmation(complete ? 'Finish and save this workout?' : 'Save this session on this device?', () => {
+    const bytes = syncRecordBytes({ ...prepared, status: complete ? 'completed' : 'active', revision: prepared.revision + 1 })
+    const question = bytes > syncRecordByteLimit
+      ? `This workout is ${bytes - syncRecordByteLimit} bytes over the 65,536-byte sync limit. Cancel to keep the draft and shorten notes, or confirm to ${complete ? 'finish and ' : ''}save everything on this device only. It cannot sync until corrected.`
+      : complete ? 'Finish and save this workout?' : 'Save this session on this device?'
+    requestConfirmation(question, () => {
       if (saving.current) return
       if (prepared !== draft.session) keepDraft({ session: prepared })
-      void saveSession(prepared, complete)
+      void saveSession(prepared, complete, bytes > syncRecordByteLimit)
     })
   }
 
-  async function saveSession(prepared: Session, complete: boolean) {
+  async function saveSession(prepared: Session, complete: boolean, allowOversizedLocalSave: boolean) {
     saving.current = true
     setBusy(true)
     setError('')
     setMessage('Saving…')
     try {
-      const saved = await (complete ? store.complete(prepared) : store.save(prepared))
+      const saved = await (complete ? store.complete(prepared, allowOversizedLocalSave) : store.save(prepared, allowOversizedLocalSave))
       setDraft({ session: saved })
       setDirty(false)
       setRecords(rows => [saved, ...rows.filter(row => row.id !== saved.id)].sort((a, b) => b.date.localeCompare(a.date)))
@@ -333,22 +343,34 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
     })
   }
 
+  function confirmPlanMove(review: PlanMoveReview) {
+    void saveEditor(async () => {
+      const result = await store.movePlan(review)
+      setPlans(plans => [...plans.filter(plan => !result.plans.some(change => change.id === plan.id)), ...result.plans])
+      setSelection({ date: review.destination, planId: result.moved.id })
+      setMessage(review.swap ? 'Workout plans swapped on this device.' : 'Workout plan moved on this device.')
+    })
+  }
+
   function reviewImport(destination: ImportDestination, exercises: SheetsExercise[]) {
-    const { date, weekday, previous } = destination
-    const plan: Plan = {
-      version: 1,
-      id: previous?.id ?? `sheets-${date}-${weekday}`,
-      name: `Imported workout · ${dayFor(weekday)} · ${date}`,
-      workoutDate: date,
-      weekday,
-      demo: false,
-      exercises: exercises.map(({ name, targets, coachNotes, musclesSource }) => ({
-        id: crypto.randomUUID(), name, sets: targets.filter(isStandardPerformance), prescription: targets,
-        ...(coachNotes && { coachNotes }),
-        ...(musclesSource !== undefined && { musclesSource }),
-      })),
-    }
-    setEditor({ kind: 'import', plan, previous })
+    setEditor({ kind: 'import', plan: importedPlan(destination, exercises), previous: destination.previous })
+  }
+
+  function reviewWeekImport(workouts: { destination: SheetsOccurrence; exercises: SheetsExercise[] }[]) {
+    setEditor({ kind: 'import-week', workouts: workouts.map(({ destination, exercises }) => ({
+      destination, plan: importedPlan({ ...destination, previous: destination.dated[0] }, exercises),
+    })) })
+  }
+
+  function confirmWeekImport(workouts: { plan: Plan; destination: SheetsOccurrence }[], edits: PlanExercise[][]) {
+    void saveEditor(async () => {
+      const saved = await store.saveImportedWeek(workouts.map(({ plan, destination }, index) => ({
+        plan: { ...plan, exercises: edits[index] }, destination,
+      })))
+      setPlans(plans => [...plans.filter(plan => !saved.some(row => row.id === plan.id)), ...saved])
+      setSelection({ date: saved[0].workoutDate!, planId: saved[0].id })
+      setMessage(`Imported ${saved.length} workout plans.`)
+    })
   }
 
   function confirmImport(plan: Plan, exercises: PlanExercise[], previous?: Plan) {
@@ -370,7 +392,9 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
         const saved = await store.correctResults(original, corrections)
         setDraft({ session: saved })
         setRecords(rows => rows.map(row => row.id === saved.id ? saved : row))
-        setMessage('Recorded results corrected.')
+        setMessage(exceedsSyncRecordByteLimit(original)
+          ? 'Original preserved. Choose Sync, then Review conflicts and Keep local version for the corrected workout.'
+          : 'Recorded results corrected.')
       })
     })
   }
@@ -392,7 +416,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
     ?? selectedDay?.weekday ?? calendarWeekday(currentDate)
   const planId = selection.weekday === undefined ? dayPlan?.id : selection.planId
   const weeklyPlans = plans.filter(plan => !plan.workoutDate)
-  const weeklyForDay = weeklyPlans.filter(plan => plan.weekday === weekday)
+  const weeklyForDay = weeklyPlans.filter(plan => recurringOn(plan, weekday, date))
   const weeklyPlan = weeklyForDay.find(plan => plan.id === planId) ?? weeklyForDay[0]
   const datePlans = plans.filter(plan => plan.workoutDate === date)
   const datedForDay = datePlans.filter(plan => plan.weekday === weekday)
@@ -401,6 +425,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   const showSession = Boolean(!editor && draft && (!loading || dirty) && (previewWeekday === undefined || previewWeekday === sessionDay))
   const hasSets = plan && hasTargets(plan)
   const planStatus = plan ? workoutStatus(plan, date, records) : 'Rest day'
+  const canMove = !draft && plan && canMovePlan(plan, date, plans, records)
   const planContext = [
     selectedDay && (planStatus === 'Rest day' ? planStatus : `Training day · ${planStatus}`),
     plan && (datePlan ? 'One-time plan' : 'Recurring plan'),
@@ -411,7 +436,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
   const active = plan && (records.find(row => row.status === 'active' && matchesWorkout(row, plan, date)) ?? (datePlan && activeForDay))
   const importBlocked = activeForDay ? 'Resume and finish the active workout for this date and day before importing.'
     : draft ? 'Return to the open workout before importing.' : ''
-  const importing = editor?.kind === 'sheets' || editor?.kind === 'import'
+  const importing = editor?.kind === 'sheets' || editor?.kind === 'import' || editor?.kind === 'import-week'
   const historyPlan = editor && 'plan' in editor ? editor.plan : plan
   const historyDate = showSession ? session?.date : historyPlan?.workoutDate ?? date
   const historyDemo = showSession ? session?.demo : historyPlan?.demo
@@ -469,7 +494,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
         })
       }} />}
     <PwaStatus canReload={!rowingOpen && !dirty && !editorDirty && !busy && !loading && !recoveryError} />
-    {!showSession && !importing && editor?.kind !== 'reuse' && (session?.demo ?? plan?.demo) && <aside className="demo"><strong>DEMO workspace</strong><span>Practice sessions use sample data. To practice on another date, set Workout weekday to Monday.</span></aside>}
+    {!showSession && !importing && editor?.kind !== 'reuse' && editor?.kind !== 'move' && (session?.demo ?? plan?.demo) && <aside className="demo"><strong>DEMO workspace</strong><span>Practice sessions use sample data. To practice on another date, set Workout weekday to Monday.</span></aside>}
     {!editor && !draft && <WeeklyPlanner week={selectedWeek} selectedDate={date} today={currentDate}
       selectedWorkout={plan && { plan, status: planStatus }}
       journalPerson={journalPerson} openDatabase={store.open}
@@ -480,12 +505,17 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
       <section className={!editor && !showSession && datePlan ? 'dated-plan' : undefined}
         aria-label={editor?.kind === 'sheets' ? 'Google Sheets import' : editor ? 'Workout editor' : showSession ? 'Current session' : 'Workout plan'}>
         {editor?.kind === 'sheets' ? <GoogleSheetsImport date={editor.date} weekday={weekdays[editor.weekday]} replacing={Boolean(editor.previous)}
-          existingExercises={editor.source?.exercises ?? []}
-          onChange={editorActions.onChange} onCancel={editorActions.onCancel} onReview={workout => reviewImport(editor, workout)} />
+          existingExercises={editor.source?.exercises ?? []} plans={plans} sessions={records}
+          onChange={editorActions.onChange} onCancel={editorActions.onCancel} onReview={workout => reviewImport(editor, workout)} onReviewWeek={reviewWeekImport} />
           : editor?.kind === 'reuse' ? <WeekReusePreview initialDate={editor.initialDate} plans={plans} sessions={records}
             busy={busy} error={error} onCancel={closeEditor} onChange={() => setError('')} onConfirm={confirmWeekReuse} />
+          : editor?.kind === 'move' ? <PlanMovePreview source={editor.source} sourceDate={editor.sourceDate} plans={plans} sessions={records}
+            busy={busy} error={error} onCancel={closeEditor} onChange={() => setError('')} onConfirm={confirmPlanMove} />
           : editor?.kind === 'import' ? <DayWorkoutEditor {...editorActions} plan={editor.plan} weekday={dayFor(editor.plan.weekday)} history={history}
             importing replacing={Boolean(editor.previous)} onSave={exercises => confirmImport(editor.plan, exercises, editor.previous)} />
+          : editor?.kind === 'import-week' ? <WorkoutPlanEditor {...editorActions} plans={editor.workouts.map(({ plan }) => plan)} history={history}
+            heading="Review imported week" confirm="Confirm week import" context="Confirm to save all the reviewed workouts together."
+            onSave={exercises => confirmWeekImport(editor.workouts, exercises)} />
           : editor?.kind === 'plan' ? <DayWorkoutEditor {...editorActions} plan={editor.plan} weekday={dayFor(editor.plan.weekday)} history={history}
           onSave={exercises => savePlan(editor.plan, exercises)} />
           : editor?.kind === 'schedule' ? <DayWorkoutEditor {...editorActions} plan={editor.plan} weekday={dayFor(editor.plan.weekday)} history={history}
@@ -493,6 +523,11 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
           : editor?.kind === 'results' ? <RecordedResultsEditor {...editorActions} session={editor.session}
             onSave={corrections => saveCorrections(editor.session, corrections)} />
           : showSession && draft && sessionDay !== undefined ? <>
+          {exceedsSyncRecordByteLimit(draft.session) && <p className="import-notice" role="alert">
+            This workout exceeds the 65,536-byte sync limit and stays on this device. Download a local backup in Advanced sync settings.
+            {draft.session.status === 'active' ? ' Shorten long feedback or finish locally and correct the workout.'
+              : ' Use Correct recorded results to shorten instructions or notes. Then choose Sync, Review conflicts and Keep local version.'}
+          </p>}
           <GuidedWorkout key={draft.session.id} draft={draft} day={dayFor(sessionDay)} history={history} busy={busy || loading} error={error}
             journal={journal} onChange={keepDraft} onError={setError} onFinish={() => persist(true)} />
           <div className="actions session-actions">
@@ -554,6 +589,8 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
               {plan && (datePlan || hasSets) ? 'Edit this date' : 'Schedule workout'}
             </button>}
             {!draft && weeklyPlan && !datePlan && <button disabled={busy || loading} onClick={() => openEditor({ kind: 'plan', plan: weeklyPlan })}>Edit recurring workout</button>}
+            {canMove && <button disabled={busy || loading || Boolean(recoveryError)}
+              onClick={() => openEditor({ kind: 'move', source: plan, sourceDate: date })}>Move or swap workout</button>}
             <button disabled={!date || busy || loading || Boolean(importBlocked || recoveryError)}
               aria-describedby={importBlocked ? 'import-blocked' : undefined} onClick={() => {
                 try {
@@ -576,6 +613,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
               <strong>{exercise.name}</strong>
               {targets.length > 0 && <small className="progression-caption">Planned targets</small>}
               <span>{targets.map(formatSet).join(' · ') || 'No targets'}</span>
+              <ExerciseInstructions instructions={exercise.instructions} name={exercise.name} />
               {!loading && <ExerciseProgression history={history} exercises={plan.exercises} exerciseIndex={index} />}
             </li>
           })}</ul>}
@@ -591,6 +629,7 @@ function App({ store = defaultStore }: { store?: SessionStore }) {
             return <div key={row.id} className="history-session" role="group" aria-labelledby={openId}>
               <button type="button" id={openId} disabled={busy || dirty || loading || Boolean(editor) || (row.status === 'active' && Boolean(recoveryError))} onClick={() => reopen(row)}>
                 {row.demo ? 'DEMO ' : ''}{row.date} · {row.status}<small>Open saved workout · {row.id.slice(0, 8)}</small>
+                {exceedsSyncRecordByteLimit(row) && <small>Too large to sync · Open to correct</small>}
               </button>
               {showCopy && <CopySessionForSheets session={row} describedBy={openId}
                 day={dayFor(sessionWeekday(row, plans.find(plan => plan.id === row.planId)))} />}

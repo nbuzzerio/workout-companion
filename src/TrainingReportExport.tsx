@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { SheetsPreview } from './GoogleSheetsExport'
 import { readTrainingReport } from './training-report-store'
 import type { ReportPeriod, TrainingReport } from './training-report'
 
@@ -30,6 +31,7 @@ function ReportDialog({ period, date, personId, openDatabase, onClose }: Pick<Pr
   const headingId = useId()
   const [result, setResult] = useState<{ report: TrainingReport } | { error: string }>()
   const [attempt, setAttempt] = useState(0)
+  const [showSheets, setShowSheets] = useState(false)
 
   useEffect(() => {
     const element = dialog.current!
@@ -60,7 +62,16 @@ function ReportDialog({ period, date, personId, openDatabase, onClose }: Pick<Pr
     {!result ? <p role="status">Reading saved workouts and journal…</p>
       : 'error' in result ? <><p role="alert">{result.error}</p>
         <button type="button" onClick={() => { setResult(undefined); setAttempt(value => value + 1) }}>Retry report</button></>
-      : <ReportPreview report={result.report} />}
+      : <>
+        <div className="actions report-formats" role="group" aria-label="Export format">
+          <button type="button" aria-pressed={!showSheets} onClick={() => setShowSheets(false)}>Markdown report</button>
+          <button type="button" aria-pressed={showSheets} onClick={() => setShowSheets(true)}>Google Sheets (TSV)</button>
+        </div>
+        {showSheets ? <SheetsPreview rows={result.report.sheets.rows} description={period === 'week'
+          ? `Completed workouts for the selected journal person, ${result.report.sheets.first} through ${result.report.sheets.last} (Monday–Sunday).`
+          : `Completed workouts for the selected journal person, ${result.report.sheets.first}.`} />
+          : <ReportPreview report={result.report} />}
+      </>}
   </dialog>
 }
 

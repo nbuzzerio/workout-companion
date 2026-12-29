@@ -345,6 +345,70 @@ test('supervised export recovery preserves records and labels, refuses an existi
   } finally { await source.close(); await recovered.close(); await service?.close() }
 })
 
+test('a week imported on desktop and completed on mobile reaches a fresh reader and both Sheets reports', async ({ browser }) => {
+  const desktop = await browser.newContext()
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  const reader = await browser.newContext()
+  const date = '2031-04-08'
+  const cue = 'Stay tall. '.repeat(5_900)
+  try {
+    const pc = await desktop.newPage()
+    await pc.goto('/apps/workout/')
+    await connect(pc)
+    await pc.getByLabel('Workout date').fill(date)
+    await pc.getByRole('button', { name: 'Import from Google Sheets' }).click()
+    const sheet = [
+      ['CURRENT WEEK', '', 'Tue', 'Goblet squat', '20 lb×8', '', '', '', '', '', '', 'a'.repeat(65_176)],
+      ['CURRENT WEEK', '', 'Sun', 'Side plank', '25 sec per side', '', '', '', '', '', '', 'Stack your hips.'],
+    ].map(row => row.join('\t')).join('\n')
+    await pc.getByLabel('Paste Google Sheets cells').fill(sheet)
+    await pc.getByRole('button', { name: 'Preview import' }).click()
+    await pc.getByRole('button', { name: 'Review and edit exercises' }).click()
+    const confirm = pc.getByRole('button', { name: 'Confirm week import' })
+    await confirm.click()
+    await expect(pc.getByRole('alert')).toContainText('65,718 bytes')
+    expect((await localState(pc)).plans).toEqual([demoPlan])
+    expect(await pending(pc)).toBe(0)
+    await pc.locator('summary').filter({ hasText: 'Tue · 2031-04-08' }).click()
+    await pc.getByText('Exercise instructions for Goblet squat', { exact: true }).click()
+    const instructions = pc.getByLabel('Exercise Instructions for Goblet squat')
+    expect(await instructions.inputValue()).toHaveLength(65_176)
+    await instructions.fill(cue)
+    await confirm.click()
+    await expect(pc.getByText('Imported 2 workout plans.')).toBeVisible()
+    await expect.poll(() => pending(pc)).toBe(0)
+
+    const phone = await mobile.newPage()
+    await phone.goto('/apps/workout/')
+    await connect(phone)
+    await phone.getByLabel('Workout date').fill(date)
+    await phone.getByRole('button', { name: 'Start Workout' }).click()
+    expect(await phone.locator('.guide-card .exercise-instructions p').textContent()).toBe(cue)
+    await phone.getByLabel('Goblet squat set 1 pounds').fill('22.5')
+    await phone.getByLabel('Goblet squat set 1 reps').fill('10')
+    await phone.getByRole('button', { name: 'Review Workout' }).click()
+    await confirmAction(phone, 'Finish Workout')
+    await expect(phone.getByText('Workout finished')).toBeVisible()
+    await expect.poll(() => pending(phone)).toBe(0)
+    await expect(phone.locator('.sync-state')).toHaveText('Synced')
+
+    const restored = await reader.newPage()
+    await restored.goto('/apps/workout/')
+    await connect(restored)
+    await restored.getByLabel('Workout date').fill(date)
+    await expect(restored.getByRole('button', { name: 'Copy for Sheets' })).toBeVisible()
+    for (const period of ['Day', 'Week']) {
+      await restored.getByRole('button', { name: 'Export ' + period }).click()
+      const dialog = restored.getByRole('dialog')
+      await dialog.getByRole('button', { name: 'Google Sheets (TSV)' }).click()
+      const cells = dialog.getByRole('cell')
+      await expect(cells.nth(5)).toHaveText('22.5 lb×10')
+      expect(await cells.last().textContent()).toBe(cue)
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    }
+  } finally { await Promise.all([desktop.close(), mobile.close(), reader.close()]) }
+})
+
 test('importing tomorrow on a signed-in PC appears on opening the signed-in phone', async ({ browser }) => {
   const pc = await browser.newContext()
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })

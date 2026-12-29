@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ExerciseFeedbackSummary } from './ExerciseFeedback'
 import { ExerciseProgression } from './ExerciseProgression'
 import { MuscleDiagram } from './MuscleDiagram'
@@ -6,6 +6,7 @@ import { PerformanceFields } from './PerformanceFields'
 import { readActual } from './guided-workout'
 import { formatMuscleTargets, readSavedMuscleTargets } from './muscle-targets'
 import { isStandardPerformance, plannedSets, type PlanExercise, type Performance, type Plan, type Session } from './workouts'
+import { dayFor } from './weekly-planning'
 
 const targetDefaults = {
   weight: { kind: 'weight', pounds: 0, reps: 10 },
@@ -38,51 +39,102 @@ function toExercise({ exercise, name, targets }: ExerciseDraft, index: number): 
   return saved
 }
 
-interface Props {
-  plan: Plan
+interface EditorActions {
   history: readonly Session[]
-  weekday: string
-  importing?: boolean
-  replacing?: boolean
-  scheduling?: 'new' | 'override'
   busy: boolean
   error: string
   onChange: () => void
   onError: (message: string) => void
-  onSave: (exercises: PlanExercise[]) => void
   onCancel: () => void
 }
 
-export function DayWorkoutEditor({ plan, history, weekday, importing, replacing, scheduling, busy, error, onChange, onError, onSave, onCancel }: Props) {
-  const [exercises, setExercises] = useState<ExerciseDraft[]>(() => plan.exercises.map(exercise => ({
+interface Props extends EditorActions {
+  plan: Plan
+  weekday: string
+  importing?: boolean
+  replacing?: boolean
+  scheduling?: 'new' | 'override'
+  onSave: (exercises: PlanExercise[]) => void
+}
+
+function draftExercises(plan: Plan): ExerciseDraft[] {
+  return plan.exercises.map(exercise => ({
     exercise, name: exercise.name, targets: plannedSets(exercise).map(base => ({ id: crypto.randomUUID(), base })),
-  })))
-  const heading = useRef<HTMLHeadingElement>(null)
-  useEffect(() => { heading.current?.focus() }, [])
+  }))
+}
+
+export function DayWorkoutEditor({ plan, weekday, importing, replacing, scheduling, onSave, ...actions }: Props) {
+  return <WorkoutPlanEditor {...actions} plans={[plan]} onSave={([exercises]) => onSave(exercises)}
+    heading={importing ? 'Review imported workout' : scheduling === 'new' ? 'Schedule workout' : "Edit Day's Workout"}
+    confirm={importing ? 'Confirm import' : 'Save workout plan'} context={plan.workoutDate
+      ? <>{weekday} · {plan.workoutDate}. {importing
+        ? (replacing ? 'Confirming will replace the one-time plan for this date and day.' : 'Confirming will save a one-time plan for this date and day.')
+        : 'Changes apply to this date. A plan with no sets appears as a rest day.'}</>
+      : <>{weekday} · {plan.name}. Changes apply to future workouts on this weekly plan. Use Exercise feedback in the guided workout to record RIR, mobility, and notes.</>} />
+}
+
+interface PlanEditorProps extends EditorActions {
+  plans: Plan[]
+  heading: string
+  confirm: string
+  context: ReactNode
+  onSave: (exercises: PlanExercise[][]) => void
+}
+
+export function WorkoutPlanEditor({ plans, history, busy, error, onChange, onError, onSave, onCancel, heading, confirm, context }: PlanEditorProps) {
+  const [drafts, setDrafts] = useState(() => plans.map(draftExercises))
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  useEffect(() => { headingRef.current?.focus() }, [])
+  const isWeek = plans.length > 1
+
+  return <form className={plans[0].workoutDate ? 'day-editor dated-editor' : 'day-editor'} onSubmit={event => {
+    event.preventDefault()
+    try {
+      onSave(drafts.map((exercises, index) => {
+        try { return exercises.map(toExercise) }
+        catch (error) { throw new Error(`${isWeek ? `${plans[index].name}. ` : ''}${(error as Error).message}`, { cause: error }) }
+      }))
+    } catch (error) { onError((error as Error).message) }
+  }}>
+    <h2 ref={headingRef} tabIndex={-1}>{heading}</h2>
+    <p className="editor-context">{context}</p>
+    <fieldset disabled={busy}>
+      {plans.map((plan, index) => {
+        const draft = drafts[index]
+        const count = draft.reduce((total, row) => total + row.targets.length, 0)
+        const fields = <WorkoutExerciseFields exercises={draft} busy={busy} history={history} onChange={exercises => {
+          setDrafts(current => current.map((previous, i) => i === index ? exercises : previous))
+          onChange()
+        }} />
+        return isWeek ? <details key={plan.id} className="import-workout">
+          <summary>{dayFor(plan.weekday)} · <time dateTime={plan.workoutDate}>{plan.workoutDate}</time>
+            <span>{count ? `${draft.length} ${draft.length === 1 ? 'exercise' : 'exercises'} · ${count} ${count === 1 ? 'set' : 'sets'}` : 'Rest day · No sets'}</span>
+          </summary>{fields}
+        </details> : fields
+      })}
+      {error && <p role="alert">{error}</p>}
+      <div className="actions editor-actions">
+        <button type="button" onClick={onCancel}>Cancel</button>
+        <button type="submit" className="primary">{confirm}</button>
+      </div>
+    </fieldset>
+  </form>
+}
+
+function WorkoutExerciseFields({ exercises, busy, history, onChange }: {
+  exercises: ExerciseDraft[]; busy: boolean; history: readonly Session[]; onChange: (exercises: ExerciseDraft[]) => void
+}) {
   const exerciseReferences = exercises.map(({ exercise: { id, progressionId }, name }) => ({ id, progressionId, name }))
 
-  const edit = (next: ExerciseDraft[]) => { setExercises(next); onChange() }
-  const update = (index: number, next: ExerciseDraft) => edit(exercises.map((item, i) => i === index ? next : item))
+  const update = (index: number, next: ExerciseDraft) => onChange(exercises.map((item, i) => i === index ? next : item))
   function move(from: number, to: number) {
     const next = [...exercises]
     const [item] = next.splice(from, 1)
     next.splice(to, 0, item)
-    edit(next)
+    onChange(next)
   }
 
-  return <form className={plan.workoutDate ? 'day-editor dated-editor' : 'day-editor'} onSubmit={event => {
-    event.preventDefault()
-    try { onSave(exercises.map(toExercise)) }
-    catch (error) { onError((error as Error).message) }
-  }}>
-    <h2 ref={heading} tabIndex={-1}>{importing ? 'Review imported workout' : scheduling === 'new' ? 'Schedule workout' : "Edit Day's Workout"}</h2>
-    <p className="editor-context">{plan.workoutDate
-      ? <>{weekday} · {plan.workoutDate}. {importing
-        ? (replacing ? 'Confirming will replace the one-time plan for this date and day.' : 'Confirming will save a one-time plan for this date and day.')
-        : <>Changes apply to this date. A plan with no sets appears as a rest day.</>}</>
-      : <>{weekday} · {plan.name}. Changes apply to future workouts on this weekly plan. Use Exercise feedback in the guided workout to record RIR, mobility, and notes.</>}
-    </p>
-    <fieldset disabled={busy}>
+  return <>
       {exercises.map((item, index) => {
         const { exercise, name, targets } = item
         const rowLabel = name.trim() || `Exercise ${index + 1}`
@@ -92,7 +144,7 @@ export function DayWorkoutEditor({ plan, history, weekday, importing, replacing,
             <div className="actions">
               <button type="button" aria-label={`Move ${rowLabel} up`} disabled={index === 0} onClick={() => move(index, index - 1)}>↑</button>
               <button type="button" aria-label={`Move ${rowLabel} down`} disabled={index === exercises.length - 1} onClick={() => move(index, index + 1)}>↓</button>
-              <button type="button" aria-label={`Remove ${rowLabel}`} onClick={() => edit(exercises.filter((_, i) => i !== index))}>Remove exercise</button>
+              <button type="button" aria-label={`Remove ${rowLabel}`} onClick={() => onChange(exercises.filter((_, i) => i !== index))}>Remove exercise</button>
             </div>
           </div>
           {exercise.coachNotes && <ExerciseFeedbackSummary feedback={{ coachNotes: exercise.coachNotes }} />}
@@ -101,6 +153,16 @@ export function DayWorkoutEditor({ plan, history, weekday, importing, replacing,
             <MuscleDiagram value={readSavedMuscleTargets(exercise.musclesSource)} onChange={intensities => {
               if (!busy) update(index, { ...item, exercise: { ...exercise, musclesSource: formatMuscleTargets(intensities) } })
             }} />
+          </details>
+          <details className="exercise-instructions">
+            <summary>Exercise instructions for {rowLabel}</summary>
+            <label>Exercise Instructions<textarea rows={3} aria-label={`Exercise Instructions for ${rowLabel}`} value={exercise.instructions ?? ''}
+              onChange={event => {
+                const instructions = event.currentTarget.value
+                const next: PlanExercise = { ...exercise, instructions }
+                if (!instructions.trim()) delete next.instructions
+                update(index, { ...item, exercise: next })
+              }} /></label>
           </details>
           <ExerciseProgression history={history} exercises={exerciseReferences} exerciseIndex={index} />
           {targets.map(({ id, base, fields }, setIndex) => {
@@ -134,13 +196,7 @@ export function DayWorkoutEditor({ plan, history, weekday, importing, replacing,
       })}
       <button type="button" disabled={exercises.length >= 200} onClick={() => {
         const exercise = { id: crypto.randomUUID(), name: '', sets: [] }
-        edit([...exercises, { exercise, name: '', targets: [newTarget()] }])
+        onChange([...exercises, { exercise, name: '', targets: [newTarget()] }])
       }}>Add exercise</button>
-      {error && <p role="alert">{error}</p>}
-      <div className="actions editor-actions">
-        <button type="button" onClick={onCancel}>Cancel</button>
-        <button type="submit" className="primary">{importing ? 'Confirm import' : 'Save workout plan'}</button>
-      </div>
-    </fieldset>
-  </form>
+  </>
 }

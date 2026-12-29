@@ -11,6 +11,68 @@ test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date(2026, 10, 23, 12))
 })
 
+test('cancels a move and swaps an imported plan with one recurring occurrence offline', async ({ page, context }, testInfo) => {
+  const monday = '2027-01-04', tuesday = '2027-01-05', wednesday = '2027-01-06'
+  const tile = (date: string) => page.getByRole('navigation', { name: 'Workout calendar' })
+    .getByRole('button').filter({ has: page.locator(`time[datetime="${date}"]`) })
+  const move = page.getByRole('button', { name: 'Move or swap workout' })
+  const destination = page.getByLabel('Destination date')
+  const date = page.getByLabel('Workout date')
+  await page.setViewportSize({ width: 320, height: 720 })
+  await page.goto(appConfig.basePath)
+  await expect(page.getByRole('button', { name: 'Import from Google Sheets' })).toBeEnabled()
+  await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined))
+  await page.reload()
+  await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true)
+
+  await date.fill(tuesday)
+  await page.getByRole('button', { name: 'Import from Google Sheets' }).click()
+  await page.getByLabel('Paste Google Sheets cells').fill([
+    'CURRENT WEEK\t\tTue\tGoblet squat\t40 lb\u00d78\t\t\t\t\tPause at the bottom.\tquadriceps:high',
+    'CURRENT WEEK\t\tTue\tSide plank\t30 sec per side\t\t\t\t\tKeep hips level.',
+  ].join('\n'))
+  await page.getByRole('button', { name: 'Preview import' }).click()
+  await expect(page.getByRole('region', { name: 'Exercises and targets' })).toBeVisible()
+  await page.getByLabel('Carry forward Coach Notes').check()
+  await page.getByRole('button', { name: 'Review and edit exercises' }).click()
+  await page.getByRole('button', { name: 'Confirm import' }).click()
+  await expect(tile(tuesday)).toContainText('Imported workout')
+
+  await context.setOffline(true)
+  await move.click()
+  await destination.fill(wednesday)
+  await expect(page.getByRole('button', { name: 'Confirm move' })).toBeEnabled()
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(tile(tuesday)).toContainText('Imported workout')
+  await expect(tile(wednesday)).toContainText('Rest day')
+
+  await move.click()
+  await destination.fill(monday)
+  await expect(page.getByText(/DEMO Monday moves to Tuesday/)).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await testInfo.attach('One-occurrence swap preview', { body: await page.screenshot(), contentType: 'image/png' })
+  await page.getByRole('button', { name: 'Swap these occurrences' }).click()
+  await expect(tile(monday)).toContainText('Imported workout')
+  await expect(tile(tuesday)).toContainText('DEMO Monday')
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Import from Google Sheets' })).toBeEnabled()
+  await date.fill(monday)
+  await page.getByRole('button', { name: 'Edit this date' }).click()
+  await expect(page.getByText('Pause at the bottom.', { exact: true })).toBeVisible()
+  await expect(page.getByText('Keep hips level.', { exact: true })).toBeVisible()
+  await expect(page.getByLabel('Goblet squat set 1 pounds')).toHaveValue('40')
+  await expect(page.getByLabel('Side plank set 1 per side')).toBeChecked()
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+
+  await move.click()
+  await destination.fill(wednesday)
+  await page.getByRole('button', { name: 'Confirm move' }).click()
+  await expect(tile(monday)).toContainText('Rest day')
+  await expect(tile(wednesday)).toContainText('Imported workout')
+  await page.getByRole('button', { name: 'Next week' }).click()
+  await expect(tile('2027-01-11')).toContainText('DEMO Monday')
+})
+
 test('production runner saves, reopens, completes and works offline at deep links', async ({ page, context }, testInfo) => {
   const unexpectedRequests: string[] = []
   page.on('request', request => {

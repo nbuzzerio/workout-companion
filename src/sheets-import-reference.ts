@@ -1,21 +1,23 @@
 import { muscleIntensityLevels, muscleRegionIds, muscleRegionLabels, type MuscleIntensity } from './muscle-diagram'
 import { sheetsHeaders, sheetsSetSeparator, sheetsTsv, sheetsWeekMarker } from './sheets-export'
 import { formatCompactSet, type Performance } from './workouts'
+import exampleWeek from '../docs/examples/weekly-workout.tsv?raw'
 
 export const importReferenceTitle = 'Workout Import Reference'
 
 const columnDescriptions: Record<typeof sheetsHeaders[number], string> = {
   '.': `Required marker. Enter ${sheetsWeekMarker} exactly in every exercise row. The header is a single period.`,
-  Date: 'Optional column and value. Use a real calendar date in YYYY-MM-DD format, such as 2026-11-30. A blank cell supplies no source date. The destination always uses the date selected in Workout Companion.',
-  Day: 'Required source workout day. Use a weekday such as Mon or Monday. Any nonblank label is accepted when the layout is unambiguous. Every row must use the same exact text. Headerless rows without Date need a weekday name or three-letter abbreviation.',
+  Date: 'Optional column and value. Use YYYY-MM-DD, such as 2026-11-30. A single workout goes to the selected date. In a week import, an explicit Date is kept and a blank Date maps to its Day in the selected week.',
+  Day: 'Required source workout day. For a week import, use a full weekday or three-letter abbreviation, such as Monday or Mon. A single workout can also use the same custom day label on every row. Headerless rows without Date need a weekday name or abbreviation.',
   Exercise: 'Required exercise name. Enter nonblank text, such as Floor press. Use one row per exercise. Names may repeat, and row order is preserved.',
-  Target: 'Required column, optional value. Planned sets such as 40 lbx8. Preview uses Target by default. A blank cell supplies no sets for that exercise.',
-  Actual: 'Required column, optional value. Completed sets such as 37.5 lbx8. Choose Use Actual values in Preview to use these as the new targets. Blank and skip-only cells supply no sets.',
+  Target: 'Required column, optional value. Planned sets such as 40 lb×8. Preview uses Target by default. A blank cell supplies no sets for that exercise.',
+  Actual: 'Required column, optional value. Completed sets such as 37.5 lb×8. Choose Use Actual values in Preview to use these as the new targets. Blank and skip-only cells supply no sets.',
   RIR: 'Required column, optional value. Reps in reserve from the source workout, such as 4+. Any text or a blank is accepted. Import ignores it and starts RIR blank.',
   Mobility: 'Required column, optional value. Source mobility feedback, such as Tight. Any text or a blank is accepted. Import ignores it and starts Mobility blank.',
   'Pain/Notes': 'Required column, optional value. Source pain or feedback notes, such as Sore after warmup. Any text or a blank is accepted. Import ignores it and starts Pain/Notes blank.',
   'Coach Notes': 'Required column, optional value. Free text such as Lower slowly. Coach Notes start blank unless you select Carry forward Coach Notes in Preview. A blank cell supplies no note.',
-  'Muscle Targets': 'Optional final column and value. Use muscle:intensity pairs, such as chest:high, arms:low. A blank or missing cell carries forward saved targets for a matching exercise when available.',
+  'Muscle Targets': 'Optional column and value. Use muscle:intensity pairs, such as chest:high, arms:low. A blank or missing cell carries forward saved targets for a matching exercise when available.',
+  'Exercise Instructions': 'Optional last column after Muscle Targets. Keep the Muscle Targets column even if its value is blank. Enter technique cues or setup directions. Blank values keep instructions for matching exercises when available. Edit or clear the text during review.',
 }
 
 const weight = { kind: 'weight', pounds: 40, reps: 8 } as const
@@ -35,11 +37,13 @@ export const importReferenceSections = [
   {
     title: 'Rows, headers and dates',
     paragraphs: [
-      'Copy cells for one workout from Google Sheets and paste them as tab-separated values (TSV). Use an actual tab between columns and a new line between rows. Keep empty cells as tabs, including trailing blanks through Coach Notes. Fully blank rows are ignored. CSV and space-aligned columns do not work.',
-      'Headers are optional. If included, use the exact names and order below, once as the first nonblank row. To omit Date, remove its header and all Date cells. To leave Date blank, keep its header and empty cells. Muscle Targets can be omitted from the end, or left blank per row when its header is present. Use headers when omitting Date to avoid ambiguous headerless rows.',
+      'Copy cells for one workout or a week from Google Sheets and paste them as tab-separated values (TSV). Use a tab between columns and a new line between rows. Keep empty cells as tabs, including trailing blanks through Coach Notes. Fully blank rows are ignored. CSV and space-aligned columns do not work.',
+      'Headers are optional. If included, use the exact names and order below, once as the first nonblank row. To omit Date, remove its header and all Date cells. To leave Date blank, keep its header and empty cells. The last two columns can be left blank or omitted from the end. Use headers when omitting Date to avoid ambiguous headerless rows.',
       'To include a tab or line break inside a cell, wrap the cell in double quotes and double any literal quotes inside it. Use LF, CRLF or CR for line breaks between rows.',
-      'All rows must have the same Day text. You may mix blank dates with one explicit source date. Every nonblank Date must agree. Preview shows the sheet date and day and flags differences. The selected Workout date and Workout weekday always determine where the plan goes.',
-      'Copy at least one and at most 200 exercises. Review supports up to 100 sets per exercise from the selected prescription source. Add at least one target in review if the workout has none and you want to start it.',
+      'Rows for one Day with at most one explicit Date use the selected Workout date and Workout weekday. Rows across multiple days or dates open a week preview. Choose a date in the destination week to place undated rows. Preview flags explicit dates outside that week or dates that differ from their listed weekday.',
+      'All explicit dates must fall within the selected week. Clear Date cells to reuse rows in another week. Omit days to leave them unchanged. For a one-time rest day, enter Rest day under Exercise and leave Target and Actual blank.',
+      'Week preview lists existing one-time plans and recurring occurrences. Approve any listed replacements before reviewing. Started and completed workouts block the affected date. All reviewed workouts save together.',
+      'Copy at least one exercise and up to 200 exercises per workout. Review supports up to 100 sets per exercise from the chosen prescription source. Add at least one target in review if the workout has none and you want to start it.',
     ],
   },
   { title: 'Columns in order', entries: sheetsHeaders.map(header => ({ term: header, description: columnDescriptions[header] })) },
@@ -47,7 +51,7 @@ export const importReferenceSections = [
     title: 'Set and repetition syntax',
     paragraphs: [
       `Enter one set per segment. Separate sets with the exact delimiter “${sheetsSetSeparator}” (one space, a pipe, one space) with no extra spaces around each set. Repeat the full set for each occurrence, such as ${[weight, weight].map(formatCompactSet).join(sheetsSetSeparator)}.`,
-      'Use lowercase x without spaces before the rep count. Reps are nonnegative whole numbers. Pounds and seconds are nonnegative and can be decimal. Use the compact spelling as shown, with no leading zeros or redundant decimal zeros. The exporter uses scientific notation for very small or large measurements, and the parser accepts that exact spelling. Append the exact suffix “ per side” to any supported set to apply its reps or duration to each side.',
+      'Use the multiplication sign × without spaces before the rep count. Reps are nonnegative whole numbers. Pounds and seconds can be decimal. Use the compact spelling shown, with no leading zeros or redundant decimal zeros. Append “ per side” for each side.',
       'Other notation is kept as text per segment. Set counts and rep ranges (3x8 or 3x8-12), kg, clock times (1:30), left or right labels, alternate units, and AMRAP have no structured interpretation. Commas, bare pipes and line breaks do not separate sets. When a set segment is empty, the remaining notation is kept together as one text target.',
       'In Actual only, Skipped and Skipped (reason) entries are ignored. Blank prescription cells and skip-only Actual cells add no targets.',
     ],
@@ -85,7 +89,7 @@ function example(title: string, description: string, date: string | undefined, r
   return {
     title, description,
     tsv: sheetsTsv([headers, ...rows.map(row => {
-      const cells = { ...row, '.': sheetsWeekMarker, Date: date, Day: 'Mon' }
+      const cells = { Date: date, Day: 'Mon', ...row, '.': sheetsWeekMarker }
       return headers.map(header => cells[header] ?? '')
     })]),
   }
@@ -114,6 +118,8 @@ export const importReferenceExamples = [
     { Exercise: 'Floor press', Target: sets(weight), 'Muscle Targets': 'chest:high, shoulders:none, arms:low' },
     { Exercise: 'Hip bridge', Target: sets({ ...bodyweight, reps: 12 }), 'Muscle Targets': 'glutes:medium, hamstrings:low' },
   ]),
+  { title: 'Week with exercise instructions', description: 'Six training days and a Saturday rest day. Blank dates map to the week you choose.',
+    tsv: exampleWeek.trimEnd().replaceAll('\r\n', '\n') },
 ]
 
 export function formatImportSpecification() {

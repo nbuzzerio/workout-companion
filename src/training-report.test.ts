@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto'
 import fixture from '../tests/fixtures/training-reports.json'
 import { request, transaction } from './database'
 import { movePrevious, recordSet, skipSets, startGuidedWorkout } from './guided-workout'
-import { journalSchema } from './journal'
+import { journalSchema, localPersonId } from './journal'
 import { openDatabase, SessionStore } from './storage'
 import { planSchema, sessionSchema } from './sync'
 import { readTrainingReport } from './training-report-store'
@@ -74,6 +74,18 @@ test('counts only recorded sets, distinguishes unfinished and planned work, and 
   expect(daily(markdown, 'Thursday')).toContain('Target set 1: 12 kg × 20 m')
   expect(daily(markdown, 'Friday')).toContain('No recorded activity.')
   expect(daily(markdown, 'Saturday')).toContain('No recorded activity.')
+})
+
+test.each(['day', 'week'] as const)('exports planned or saved exercise instructions in a %s report', period => {
+  const plan = { ...sample.plans[0], id: 'instruction-plan', weekday: 0 as const, workoutDate: sunday, demo: false, exercises: [{
+    id: 'instructions', name: 'Plank', sets: [{ kind: 'hold' as const, seconds: 25 }], instructions: 'Updated cue.',
+  }] }
+  const session = startGuidedWorkout({ ...plan, exercises: [{ ...plan.exercises[0], instructions: 'Original cue.\nExhale slowly.' }] }, sunday)
+  const input = { ...sample, personId: localPersonId, period, plans: [plan] }
+  expect(trainingReport({ ...input, sessions: [] }).markdown).toContain('Exercise instructions: Updated cue.')
+  const saved = trainingReport({ ...input, sessions: [session] }).markdown
+  expect(saved).toContain('Exercise instructions: Original cue.  \n  Exhale slowly.')
+  expect(saved).not.toContain('Updated cue.')
 })
 
 test('keeps legacy targets after resuming, advancing and saving an unverified active session', async () => {

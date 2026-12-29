@@ -1,24 +1,33 @@
 import { useEffect, useRef, useState } from 'react'
 import { ExerciseFeedbackSummary } from './ExerciseFeedback'
+import { ExerciseInstructions } from './ExerciseInstructions'
 import { SheetsImportReference } from './SheetsImportReference'
-import { carrySavedMuscleTargets, parseSheetsWorkout, type SheetsExercise, type SheetsWorkout } from './sheets-import'
+import { carrySavedExerciseDetails, parseSheetsSelection, type SheetsExercise, type SheetsWorkout } from './sheets-import'
+import { reviewSheetsWeek, type SheetsOccurrence } from './sheets-week-import'
 import { formatMuscleTargets, readSavedMuscleTargets } from './muscle-targets'
 import { muscleIntensityLevels } from './muscle-diagram'
-import { formatSet, type PlanExercise } from './workouts'
+import { same } from './sync'
+import { buildWeek, calendarWeekday, dayFor } from './weekly-planning'
+import { formatSet, type Plan, type PlanExercise, type Session } from './workouts'
 
 interface Props {
   date: string
   weekday: string
   replacing: boolean
   existingExercises: readonly PlanExercise[]
+  plans: Plan[]
+  sessions: Session[]
   onChange: () => void
   onCancel: () => void
   onReview: (exercises: SheetsExercise[]) => void
+  onReviewWeek: (workouts: { destination: SheetsOccurrence; exercises: SheetsExercise[] }[]) => void
 }
 
-export function GoogleSheetsImport({ date, weekday, replacing, existingExercises, onChange, onCancel, onReview }: Props) {
+export function GoogleSheetsImport({ date, weekday, replacing, existingExercises, plans, sessions, onChange, onCancel, onReview, onReviewWeek }: Props) {
   const [text, setText] = useState('')
-  const [preview, setPreview] = useState<SheetsWorkout>()
+  const [preview, setPreview] = useState<ReturnType<typeof parseSheetsSelection>>()
+  const [anchor, setAnchor] = useState(date)
+  const [approved, setApproved] = useState<Plan[]>()
   const [error, setError] = useState('')
   const [source, setSource] = useState<'targets' | 'actuals'>('targets')
   const [carryNotes, setCarryNotes] = useState(false)
@@ -29,19 +38,36 @@ export function GoogleSheetsImport({ date, weekday, replacing, existingExercises
   useEffect(() => { heading.current?.focus() }, [])
   useEffect(() => { if (preview) previewHeading.current?.focus() }, [preview])
   const day = weekday.slice(0, 3)
-  const dateDiffers = preview?.date && preview.date !== date
-  const dayDiffers = preview && ![day.toLowerCase(), weekday.toLowerCase()].includes(preview.day.trim().toLowerCase())
-  const exercises = preview?.exercises.map(({ name, coachNotes, musclesSource, ...prescriptions }) => ({
-    name, targets: prescriptions[source], ...(carryNotes && coachNotes && { coachNotes }), ...(musclesSource !== undefined && { musclesSource }),
+  const single = preview?.single
+  const week = preview?.week && reviewSheetsWeek(preview.week, anchor, plans, sessions)
+  const dateDiffers = single?.date && single.date !== date
+  const dayDiffers = single && ![day.toLowerCase(), weekday.toLowerCase()].includes(single.day.trim().toLowerCase())
+  function selectExercises(workout: SheetsWorkout, existing: readonly PlanExercise[]): SheetsExercise[] {
+    return carrySavedExerciseDetails(workout, existing).exercises.map(({ coachNotes, actuals, ...exercise }) => ({
+      ...exercise, targets: source === 'actuals' ? actuals : exercise.targets, ...(carryNotes && coachNotes && { coachNotes }),
+    }))
+  }
+  const exercises = single && selectExercises(single, existingExercises)
+  const workouts = week?.workouts.map(workout => ({ ...workout,
+    exercises: selectExercises(workout, (workout.destination.dated.length === 1 ? workout.destination.dated[0]
+      : workout.destination.recurring.length === 1 ? workout.destination.recurring[0] : undefined)?.exercises ?? []),
   }))
-  const tooManySets = exercises?.find(exercise => exercise.targets.length > 100)
+  const replacements = workouts?.flatMap(workout => workout.destination.dated) ?? []
+  const allowReplacements = same(approved, replacements)
+  const untouched = week && buildWeek(week.start, plans, sessions)
+    .filter(day => !workouts?.some(workout => workout.destination.date === day.date))
+  const blocked = week && workouts?.some(({ destination, exercises }) => destination.blocked
+    || exercises.length > 200 || destination.date < week.start || destination.date > week.end)
+  const allExercises = exercises ?? workouts?.flatMap(workout => workout.exercises) ?? []
+  const tooManySets = allExercises.find(exercise => exercise.targets.length > 100)
 
   return <><form className="sheets-import" onSubmit={event => {
     event.preventDefault()
     try {
-      const workout = parseSheetsWorkout(text)
-      if (workout.exercises.length > 200) throw new Error('Copy at most 200 exercises for one workout.')
-      setPreview(carrySavedMuscleTargets(workout, existingExercises))
+      const selection = parseSheetsSelection(text)
+      if (selection.single && selection.single.exercises.length > 200) throw new Error('Copy at most 200 exercises for one workout.')
+      setPreview(selection)
+      setApproved(undefined)
       setError('')
     } catch (error) {
       setPreview(undefined)
@@ -49,11 +75,11 @@ export function GoogleSheetsImport({ date, weekday, replacing, existingExercises
     }
   }}>
     <h2 ref={heading} tabIndex={-1}>Import from Google Sheets</h2>
-    {!preview && <p className="editor-context">Import to {day} · {date}</p>}
-    {replacing && <p className="import-notice">Confirming will replace the one-time plan for {day} · {date}.</p>}
+    {!preview && <p className="editor-context">Selected date · {day} · {date}</p>}
+    {replacing && !preview?.week && <p className="import-notice">Single workout · Confirming will replace the one-time plan for {day} · {date}.</p>}
     <div id="sheets-import-help">
-      <p>Copy one workout’s rows from CURRENT WEEK through Coach Notes. Leave Date blank or omit the Date column. The import uses the selected workout date.</p>
-      <p>Append Muscle Targets after Coach Notes if needed. Use pairs such as <code>chest:high, arms:low</code> with intensities {muscleIntensityLevels.join(', ')}. Blank values keep the selected plan’s targets for matching exercises.</p>
+      <p>Copy one workout or a Monday–Sunday week, from CURRENT WEEK through Coach Notes. A single workout uses the selected date and weekday. For a week, leave Date blank to place each Day in the week you choose.</p>
+      <p>Optional columns are Muscle Targets and Exercise Instructions, in that order. Use muscle pairs such as <code>chest:high, arms:low</code> with intensities {muscleIntensityLevels.join(', ')}.</p>
     </div>
     <label>Paste Google Sheets cells<textarea rows={5} value={text} spellCheck={false} autoCapitalize="off" autoCorrect="off"
       aria-describedby="sheets-import-help" aria-invalid={Boolean(error)} onChange={event => {
@@ -71,15 +97,23 @@ export function GoogleSheetsImport({ date, weekday, replacing, existingExercises
         <span aria-hidden="true">i</span>
       </button>
     </div>
-    {preview && exercises && <section className="import-preview" aria-labelledby="import-preview-heading">
+    {preview && <section className="import-preview" aria-labelledby="import-preview-heading">
       <h3 id="import-preview-heading" ref={previewHeading} tabIndex={-1}>Exercises and targets</h3>
-      <dl className="import-dates">
-        <div><dt>Spreadsheet workout</dt><dd>{preview.day} · {preview.date ?? 'Date omitted'}</dd></div>
+      {single && <dl className="import-dates">
+        <div><dt>Spreadsheet workout</dt><dd>{single.day} · {single.date ?? 'Date omitted'}</dd></div>
         <div><dt>Selected destination</dt><dd>{day} · {date}</dd></div>
-      </dl>
+      </dl>}
       {(dateDiffers || dayDiffers) && <p className="import-notice">
         {dateDiffers && dayDiffers ? 'The spreadsheet date and day differ' : dateDiffers ? 'The spreadsheet date differs' : 'The spreadsheet day differs'} from the selected workout. The import will use {day} · {date}.
       </p>}
+      {preview.week && <>
+        <label>Week containing<input type="date" value={anchor} onChange={event => {
+          setAnchor(event.target.value)
+          setApproved(undefined)
+          onChange()
+        }} /></label>
+        {week ? <p className="import-range">Selected week · {week.start} through {week.end}</p> : <p role="alert">Choose a date in the destination week.</p>}
+      </>}
       <fieldset className="import-options">
         <legend>Prescription source</legend>
         <label><input type="radio" name="prescription-source" checked={source === 'targets'}
@@ -91,20 +125,43 @@ export function GoogleSheetsImport({ date, weekday, replacing, existingExercises
       <label className="import-note-option"><input type="checkbox" checked={carryNotes}
         onChange={event => setCarryNotes(event.target.checked)} />Carry forward Coach Notes</label>
       <p>{carryNotes ? 'Coach Notes will carry forward. RIR, Mobility, and Pain/Notes will start blank.' : 'Exercise feedback will start blank.'}</p>
-      {!exercises.some(exercise => exercise.targets.length) && <p className="import-notice">Add at least one target during review to start this workout.</p>}
-      <p role="status">{preview.exercises.length} {preview.exercises.length === 1 ? 'exercise' : 'exercises'} ready to review.</p>
-      <ul className="plan-preview">{exercises.map(({ name, targets, coachNotes, musclesSource }, index) => {
-        const muscleTargets = formatMuscleTargets(readSavedMuscleTargets(musclesSource))
-        return <li key={index}>
-          <strong>{name}</strong>
-          {targets.length ? <ol>{targets.map((target, index) => <li key={index}>{formatSet(target)}</li>)}</ol> : <span>No targets</span>}
-          {muscleTargets && <span>Muscle targets: {muscleTargets}</span>}
-          {coachNotes && <ExerciseFeedbackSummary feedback={{ coachNotes }} />}
-        </li>
-      })}</ul>
+      {exercises && <>
+        {!exercises.some(exercise => exercise.targets.length) && <p className="import-notice">Add at least one target during review to start this workout.</p>}
+        <p role="status">{exercises.length} {exercises.length === 1 ? 'exercise' : 'exercises'} ready to review.</p>
+        <ExercisePreview exercises={exercises} />
+      </>}
+      {week && workouts && <>
+        <p role="status">{workouts.length} plans · {allExercises.length} rows · {allExercises.reduce((count, row) => count + row.targets.length, 0)} sets</p>
+        {workouts.map(({ day, destination, exercises, sourceDated, sourceUndated }) => {
+          const { date, weekday, dated, recurring, blocked, saved, preserved } = destination
+          const calendarDay = dayFor(calendarWeekday(date))
+          const sets = exercises.reduce((count, row) => count + row.targets.length, 0)
+          return <section key={`${date}:${weekday}`} className="import-workout">
+            <div className="import-day"><h4>{dayFor(weekday)} · {date}</h4>
+              <strong>{sets ? `${sets} ${sets === 1 ? 'set' : 'sets'}` : 'Rest day · No sets'}</strong></div>
+            {sourceDated && <p>Sheet rows · {day} · {date}{sourceUndated && ' and undated rows'}</p>}
+            {sourceDated && calendarWeekday(date) !== weekday && <p className="import-notice">Date mismatch. {date} falls on {calendarDay}. The plan will keep its {dayFor(weekday)} workout day.</p>}
+            {sourceDated && (date < week.start || date > week.end) && <p className="import-notice">This date is outside the selected week. Choose the week containing {date} or clear that Date cell in Sheets and paste again.</p>}
+            {dated.length > 0 && <p className="import-notice">One-time {dated.length === 1 ? 'plan' : 'plans'} at this destination · {dated.map(plan => plan.name).join(', ')}</p>}
+            {recurring.length > 0 && <p>A one-time plan will cover this occurrence of {recurring.map(plan => plan.name).join(', ')}. The series continues.</p>}
+            {preserved.length > 0 && <p>Also scheduled · {preserved.map(plan => plan.name).join(', ')}</p>}
+            {!dated.length && !recurring.length && !blocked && <p>New one-time plan</p>}
+            {blocked && <p className="import-notice">{blocked}</p>}
+            {saved.map(row => <p key={row.id}>{row.status === 'active' ? 'Active' : 'Completed'} · {plans.find(plan => plan.id === row.planId)?.name ?? row.exercises.map(exercise => exercise.name).join(', ')}</p>)}
+            {exercises.length > 200 && <p className="import-notice">Copy at most 200 exercises for one workout.</p>}
+            <details><summary>{exercises.map(row => row.name).join(' · ')}</summary><ExercisePreview exercises={exercises} /></details>
+          </section>
+        })}
+        {untouched && untouched.length > 0 && <p>Unchanged · {untouched.map(day =>
+          `${dayFor(day.weekday)} ${day.date}${day.workouts.length || day.otherSessions.length ? ' (existing schedule kept)' : ' (rest)'}`).join(', ')}</p>}
+        {blocked ? <p role="alert">Resolve the blocked destinations or update the pasted rows before importing. The week is saved together.</p>
+          : replacements.length > 0 && <label className="import-note-option"><input type="checkbox" checked={allowReplacements}
+            onChange={event => setApproved(event.target.checked ? replacements : undefined)} />Replace the listed one-time plans</label>}
+      </>}
       {tooManySets && <p role="alert">{tooManySets.name} has more than 100 targets. Reduce its targets in Sheets and copy the rows again.</p>}
-      <div className="actions editor-actions"><button type="button" className="primary" disabled={Boolean(tooManySets)}
-        onClick={() => onReview(exercises)}>Review and edit exercises</button></div>
+      <div className="actions editor-actions"><button type="button" className="primary"
+        disabled={Boolean(tooManySets || (!exercises && (!workouts || blocked || (replacements.length && !allowReplacements))))}
+        onClick={() => { if (exercises) onReview(exercises); else if (workouts) onReviewWeek(workouts) }}>Review and edit exercises</button></div>
     </section>}
   </form>
     {referenceOpen && <SheetsImportReference onDismiss={() => {
@@ -112,4 +169,17 @@ export function GoogleSheetsImport({ date, weekday, replacing, existingExercises
       referenceButton.current?.focus()
     }} />}
   </>
+}
+
+function ExercisePreview({ exercises }: { exercises: SheetsExercise[] }) {
+  return <ul className="plan-preview">{exercises.map(({ name, targets, coachNotes, musclesSource, instructions }, index) => {
+    const muscleTargets = formatMuscleTargets(readSavedMuscleTargets(musclesSource))
+    return <li key={index}>
+      <strong>{name}</strong>
+      {targets.length ? <ol>{targets.map((target, index) => <li key={index}>{formatSet(target)}{target.kind === 'freeform' && <small>Freeform text</small>}</li>)}</ol> : <span>No targets</span>}
+      {muscleTargets && <span>Muscle targets: {muscleTargets}</span>}
+      <ExerciseInstructions instructions={instructions} name={name} />
+      {coachNotes && <ExerciseFeedbackSummary feedback={{ coachNotes }} />}
+    </li>
+  })}</ul>
 }

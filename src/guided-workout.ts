@@ -10,6 +10,18 @@ export function startGuidedWorkout(plan: Plan, date: string): Session {
   })
 }
 
+// Size a private example using the same snapshot and recorded-set projection as the runner.
+// Nothing here is persisted or used to initialize the user's actuals.
+export function completionAtTargets(plan: Plan): Session {
+  const session = startGuidedWorkout(plan, plan.workoutDate ?? '2000-01-01')
+  const guide = getGuide(session)
+  for (const slot of guide.sets.flat()) {
+    slot.outcome = { status: 'recorded', actual: slot.target }
+    guide.cursor++
+  }
+  return { ...applyGuide(session, guide), status: 'completed', revision: 1 }
+}
+
 export function recoverLegacyDraft(session: Session) {
   if (session.guidance || session.revision > 0 || session.status !== 'active') return session
   // An unsaved legacy snapshot has editable defaults but no recorded-set
@@ -78,7 +90,7 @@ export function recordFeedback(session: Session, exerciseIndex: number, feedback
 }
 
 export type ResultCorrection = { exerciseIndex: number } & (
-  { setIndex: number; actual: Performance } | { feedback: ExerciseFeedback }
+  { setIndex: number; actual: Performance } | { feedback: ExerciseFeedback } | { instructions: string }
 )
 
 export function correctCompletedResults(session: Session, corrections: ResultCorrection[]): Session {
@@ -89,7 +101,10 @@ export function correctCompletedResults(session: Session, corrections: ResultCor
     const { exerciseIndex } = correction
     const exercise = corrected.exercises[exerciseIndex]
     if (!exercise) throw new Error('Recorded exercise not found.')
-    if ('feedback' in correction) {
+    if ('instructions' in correction) {
+      if (correction.instructions.trim()) exercise.instructions = correction.instructions
+      else delete exercise.instructions
+    } else if ('feedback' in correction) {
       exercise.feedback = correction.feedback
     } else if (corrected.guidance) {
       // Retain the original classification before a correction can match its prefill.

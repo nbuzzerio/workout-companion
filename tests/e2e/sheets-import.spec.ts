@@ -3,6 +3,189 @@ import { readFileSync } from 'node:fs'
 import { appConfig } from '../../config/app.ts'
 import { confirmAction } from '../support/confirmation.ts'
 
+const fullWeek = readFileSync(new URL('../../docs/examples/weekly-workout.tsv', import.meta.url), 'utf8').trimEnd()
+const dates = ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03']
+
+test.describe('Monday–Sunday clipboard import', () => {
+  test.use({ timezoneId: 'Pacific/Kiritimati' })
+
+  test('previews, cancels, imports and completes the sample across New Year at mobile width', async ({ page, context }, info) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await page.goto(appConfig.basePath)
+    const action = (name: string) => page.getByRole('button', { name, exact: true })
+    const paste = page.getByLabel('Paste Google Sheets cells')
+    const review = action('Review and edit exercises')
+    const preview = page.getByRole('region', { name: 'Exercises and targets' })
+    const calendar = page.getByRole('navigation', { name: 'Workout calendar' })
+    const tile = (date: string) => calendar.getByRole('button').filter({ has: page.locator(`time[datetime="${date}"]`) })
+    const fits = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    const records = () => page.evaluate(async name => {
+      const db = await new Promise<IDBDatabase>(resolve => {
+        const open = indexedDB.open(name)
+        open.onsuccess = () => resolve(open.result)
+      })
+      const stores = ['plans', 'sessions', 'syncOutbox']
+      const tx = db.transaction(stores)
+      const snapshot = await Promise.all(stores.map(store => new Promise(resolve => {
+        const read = tx.objectStore(store).getAll()
+        read.onsuccess = () => resolve(read.result)
+      })))
+      db.close()
+      return snapshot
+    }, appConfig.databaseName)
+    await expect(action('Import from Google Sheets')).toBeEnabled()
+    await page.getByLabel('Workout date').fill('2026-12-21')
+    const initial = await records()
+    await action('Import from Google Sheets').click()
+    await paste.fill(fullWeek.replace('Thu\tFloor press', 'Unknown\tFloor press'))
+    await action('Preview import').click()
+    await expect(page.getByRole('alert')).toContainText('Line 7 needs a weekday')
+    await expect(review).toHaveCount(0)
+    await page.evaluate(tsv => navigator.clipboard.writeText(tsv), fullWeek)
+    await paste.press('ControlOrMeta+A')
+    await paste.press('ControlOrMeta+V')
+    await action('Preview import').click()
+    await page.getByLabel('Week containing').fill(dates[6])
+    await expect(preview).toContainText('2026-12-28 through 2027-01-03')
+    await expect(preview).toContainText('7 plans · 10 rows · 18 sets')
+    await expect(preview.getByRole('heading', { level: 4 })).toHaveCount(7)
+    await preview.getByText('Goblet squat · Band row').click()
+    await preview.getByText('Exercise instructions for Goblet squat').click()
+    await expect(preview.getByText('Keep your whole foot planted.')).toBeVisible()
+    await preview.screenshot({ path: info.outputPath('week-preview.png') })
+    await confirmAction(page, 'Cancel')
+    expect(await records()).toEqual(initial)
+
+    await page.setViewportSize({ width: 320, height: 740 })
+    await action('Import from Google Sheets').click()
+    await paste.press('ControlOrMeta+V')
+    await action('Preview import').click()
+    await page.getByLabel('Week containing').fill(dates[4])
+    await expect(preview).toContainText('Rest day · No sets')
+    await fits()
+    await review.click()
+    await fits()
+    await page.locator('.day-editor').screenshot({ path: info.outputPath('mobile-review.png') })
+    await action('Confirm week import').click()
+    await expect(page.getByText('Imported 7 workout plans.')).toBeVisible()
+    await page.reload()
+    await page.getByLabel('Workout date').fill(dates[0])
+    for (const date of dates) await expect(tile(date)).toContainText(date === dates[5] ? 'Rest day' : 'Planned')
+    await fits()
+    await action('Start Workout').click()
+    await page.getByText('Exercise instructions', { exact: true }).click()
+    await expect(page.getByText('Keep your whole foot planted.')).toBeVisible()
+    await fits()
+    await page.locator('.guide-card').screenshot({ path: info.outputPath('mobile-workout.png') })
+    for (const set of [1, 2]) {
+      await page.getByLabel(`Goblet squat set ${set} pounds`).fill(set === 1 ? '22.5' : '25')
+      await page.getByLabel(`Goblet squat set ${set} reps`).fill(set === 1 ? '8' : '6')
+      await action(set === 1 ? 'Next Set' : 'Next Exercise').click()
+    }
+    for (const set of [1, 2]) {
+      await page.getByLabel(`Band row set ${set} resistance`).fill('Green')
+      await page.getByLabel(`Band row set ${set} reps`).fill('10')
+      await action(set === 1 ? 'Next Set' : 'Review Workout').click()
+    }
+    await confirmAction(page, 'Finish Workout')
+    await action('Back to plan').click()
+    await expect(tile(dates[0])).toContainText('Completed')
+    await action('Copy for Sheets').click()
+    await expect(page.getByText('Rows copied.')).toBeVisible()
+    const copied = await page.evaluate(() => navigator.clipboard.readText())
+    expect(copied).toContain('22.5 lb×8 | 25 lb×6')
+    expect(copied).toContain('Keep your whole foot planted.')
+    expect(copied).toContain('Green band×10 | Green band×10')
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.locator('.weekly-planner').screenshot({ path: info.outputPath('calendar.png') })
+    const completed = await records()
+    await action('Import from Google Sheets').click()
+    await paste.fill(fullWeek)
+    await action('Preview import').click()
+    await expect(preview).toContainText('A completed workout is saved on this date.')
+    await expect(review).toBeDisabled()
+    await confirmAction(page, 'Cancel')
+    expect(await records()).toEqual(completed)
+  })
+
+  test('imports seven training days, including a Saturday workout', async ({ page }) => {
+    await page.goto(appConfig.basePath)
+    await page.getByLabel('Workout date').fill(dates[5])
+    await page.getByRole('button', { name: 'Import from Google Sheets' }).click()
+    const seven = fullWeek.replace(/Sat\tRest day[^\r\n]*/u, ['Sat', 'Wall sit', '20 sec | 25 sec', '', '', '', '', '', '', 'Breathe steadily.'].join('\t'))
+    await page.getByLabel('Paste Google Sheets cells').fill(seven)
+    await page.getByRole('button', { name: 'Preview import' }).click()
+    await expect(page.getByText('7 plans · 10 rows · 20 sets')).toBeVisible()
+    await page.getByRole('button', { name: 'Review and edit exercises' }).click()
+    await page.getByRole('button', { name: 'Confirm week import' }).click()
+    const calendar = page.getByRole('navigation', { name: 'Workout calendar' })
+    await expect(calendar.getByText('Planned', { exact: true })).toHaveCount(7)
+    await calendar.locator(`time[datetime="${dates[5]}"]`).click()
+    await expect(page.getByText('Wall sit', { exact: true })).toBeVisible()
+  })
+})
+
+test('imports an instruction-bearing week, then moves, logs and exports a workout', async ({ page, context }) => {
+  const fixture = readFileSync(new URL('../fixtures/sheets-week-instructions.tsv', import.meta.url), 'utf8').trimEnd()
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.setViewportSize({ width: 390, height: 740 })
+  await page.goto(appConfig.basePath)
+  const importButton = page.getByRole('button', { name: 'Import from Google Sheets' })
+  const review = page.getByRole('button', { name: 'Review and edit exercises' })
+  const pasteWeek = async () => {
+    await importButton.click()
+    await page.getByLabel('Paste Google Sheets cells').fill(fixture)
+    await page.getByRole('button', { name: 'Preview import' }).click()
+  }
+  await expect(importButton).toBeEnabled()
+  await page.getByLabel('Workout date').fill('2031-04-08')
+  await pasteWeek()
+  await expect(page.getByText('Selected week · 2031-04-07 through 2031-04-13')).toBeVisible()
+  for (const name of ['Mon · 2031-04-07', 'Wed · 2031-04-10', 'Sun · 2031-04-13']) {
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+  }
+  await expect(page.getByText(/Date mismatch. 2031-04-10 falls on Thu/u)).toBeVisible()
+  await expect(page.getByText(/cover this occurrence of DEMO Monday/u)).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await review.click()
+  await page.locator('summary').filter({ hasText: 'Sun · 2031-04-13' }).click()
+  await page.getByText('Exercise instructions for Side plank', { exact: true }).click()
+  await expect(page.getByLabel('Exercise Instructions for Side plank')).toHaveValue('Keep your hips stacked.')
+  const edited = 'Keep your hips stacked.\nExhale slowly.'
+  await page.getByLabel('Exercise Instructions for Side plank').fill(edited)
+  await page.getByRole('button', { name: 'Confirm week import' }).click()
+  await expect(page.getByText('Imported 3 workout plans.')).toBeVisible()
+
+  await pasteWeek()
+  await expect(review).toBeDisabled()
+  const replace = page.getByRole('checkbox', { name: 'Replace the listed one-time plans' })
+  await replace.check()
+  await expect(review).toBeEnabled()
+  await confirmAction(page, 'Cancel')
+  await page.getByLabel('Workout date').fill('2031-04-13')
+  await page.getByRole('button', { name: 'Move or swap workout' }).click()
+  await page.getByLabel('Destination date').fill('2031-04-12')
+  await page.getByRole('button', { name: 'Confirm move' }).click()
+  await expect(page.getByText('Workout plan moved on this device.')).toBeVisible()
+  await page.reload()
+  await page.getByLabel('Workout date').fill('2031-04-12')
+  await page.getByRole('button', { name: 'Start Workout' }).click()
+  await expect(page.getByText('Exhale slowly.', { exact: false })).toBeHidden()
+  await page.getByText('Exercise instructions', { exact: true }).click()
+  await expect(page.getByText('Keep your hips stacked. Exhale slowly.', { exact: true })).toBeVisible()
+  await page.getByLabel('Side plank set 1 seconds per side').fill('26')
+  await page.getByRole('button', { name: 'Review Workout' }).click()
+  await confirmAction(page, 'Finish Workout')
+  await page.getByRole('button', { name: 'Export to Google Sheets' }).click()
+  const exported = page.getByRole('region', { name: 'Google Sheets preview' })
+  await expect(exported.getByRole('columnheader').last()).toHaveText('Exercise Instructions')
+  await expect(exported.getByRole('row').nth(1).getByRole('cell').last()).toHaveText(edited)
+  await exported.getByRole('button', { name: 'Copy With Headers' }).click()
+  await expect(exported.getByRole('status')).toHaveText('Rows and headers copied.')
+  const clipboard = await page.evaluate(() => navigator.clipboard.readText())
+  expect(clipboard.replaceAll('\r\n', '\n')).toContain(`abdominals:medium\t"${edited}"`)
+})
+
 for (const layout of [
   { name: 'desktop light', width: 1280, height: 900, scheme: 'light', surface: 'rgb(255, 255, 255)' },
   { name: 'mobile dark', width: 320, height: 640, scheme: 'dark', surface: 'rgb(29, 43, 36)' },
@@ -60,7 +243,7 @@ for (const layout of [
       expect(specification).toContain(`\n${section}\n`)
     }
     const examples = dialog.getByRole('region', { name: / TSV$/u })
-    await expect(examples).toHaveCount(5)
+    await expect(examples).toHaveCount(6)
     for (const example of await examples.all()) {
       const title = (await example.getAttribute('aria-label'))!.replace(/ TSV$/u, '')
       const tsv = await example.textContent()
@@ -70,6 +253,8 @@ for (const layout of [
       expect(await clipboard()).toBe(tsv)
     }
     const sample = await dialog.getByRole('region', { name: 'Multiple muscle targets TSV' }).textContent()
+    await dialog.getByRole('button', { name: 'Copy TSV: Multiple muscle targets' }).click()
+    await expect(dialog.getByRole('status')).toHaveText('Multiple muscle targets copied.')
     await dialog.getByRole('button', { name: 'Close' }).click()
     await expect(help).toBeFocused()
     await expect(paste).toHaveValue(original)
@@ -160,14 +345,14 @@ test('round-trips a completed workout on a narrow mobile screen', async ({ page,
   const exportPreview = page.getByRole('region', { name: 'Google Sheets preview' })
   await exportWorkout.click()
   await expect(exportPreview.getByRole('row').nth(1).getByRole('cell')).toHaveText([
-    'CURRENT WEEK', '2026-11-23', 'Fri', 'Side plank', '40 sec per side', '38 sec per side', '4+', '🟡 Tight', 'Sore after warmup', 'Keep hips raised', '',
+    'CURRENT WEEK', '2026-11-23', 'Fri', 'Side plank', '40 sec per side', '38 sec per side', '4+', '🟡 Tight', 'Sore after warmup', 'Keep hips raised', '', '',
   ])
   await exportPreview.getByRole('button', { name: 'Copy With Headers' }).click()
   await expect(exportPreview.getByRole('status')).toHaveText('Rows and headers copied.')
   await page.getByRole('button', { name: 'Back to plan' }).click()
   await page.getByRole('button', { name: 'Import from Google Sheets' }).click()
   await paste.press('ControlOrMeta+V')
-  await expect(paste).toHaveValue(/Muscle Targets\s+CURRENT WEEK.*Keep hips raised/su)
+  await expect(paste).toHaveValue(/Muscle Targets\tExercise Instructions\s+CURRENT WEEK.*Keep hips raised/su)
   await page.getByRole('button', { name: 'Preview import' }).click()
   const importPreview = page.getByRole('region', { name: 'Exercises and targets' })
   await expect(importPreview.getByText('40 sec per side', { exact: true })).toBeVisible()
@@ -198,7 +383,7 @@ test('round-trips a completed workout on a narrow mobile screen', async ({ page,
   await expect(completed).toHaveCount(2)
   await exportWorkout.click()
   await expect(exportPreview.getByRole('row').nth(1).getByRole('cell')).toHaveText([
-    'CURRENT WEEK', '2026-11-23', 'Fri', 'Side plank', '38 sec per side', '41 sec per side', '', '', '', 'Keep hips raised', '',
+    'CURRENT WEEK', '2026-11-23', 'Fri', 'Side plank', '38 sec per side', '41 sec per side', '', '', '', 'Keep hips raised', '', '',
   ])
 })
 
@@ -254,9 +439,9 @@ test('imports optional dates and muscle targets, visualizes them, and round-trip
   await confirmAction(page, 'Finish Workout')
   await page.getByRole('button', { name: 'Export to Google Sheets' }).click()
   const exported = page.getByRole('region', { name: 'Google Sheets preview' })
-  await expect(exported.getByRole('columnheader').last()).toHaveText('Muscle Targets')
-  await expect(exported.getByRole('row').nth(1).getByRole('cell').last()).toHaveText('chest:high, arms:medium')
-  await expect(exported.getByRole('row').nth(2).getByRole('cell').last()).toHaveText('glutes:medium, hamstrings:low')
+  await expect(exported.getByRole('columnheader').last()).toHaveText('Exercise Instructions')
+  await expect(exported.getByRole('row').nth(1).getByRole('cell').nth(10)).toHaveText('chest:high, arms:medium')
+  await expect(exported.getByRole('row').nth(2).getByRole('cell').nth(10)).toHaveText('glutes:medium, hamstrings:low')
   await exported.getByRole('button', { name: 'Copy With Headers' }).click()
   await expect(exported.getByRole('status')).toHaveText('Rows and headers copied.')
 

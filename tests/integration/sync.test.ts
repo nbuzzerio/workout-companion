@@ -9,6 +9,9 @@ import { SyncApi } from '../../src/sync-api'
 import { exchangeSchema, type Operation, type Space } from '../../src/sync'
 import { createSession, demoPlan, type Plan } from '../../src/workouts'
 import { recordSet, skipSets, startGuidedWorkout } from '../../src/guided-workout'
+import { importedPlan, inspectSheetsOccurrence } from '../../src/sheets-week-import'
+import { readTrainingReport } from '../../src/training-report-store'
+import { localPersonId } from '../../src/journal'
 let f: Fixture, space: Space
 beforeEach(async () => { f = await fixture(); space = f.space() })
 afterEach(async () => { await f.close() })
@@ -45,6 +48,32 @@ test('restoring the live cookie replaces a stale tab token before sending queued
   expect((await d.store.summary()).pending).toBe(0)
   expect((await d.store.settings()).error).toBeUndefined()
   expect(f.db.prepare('SELECT operation_id FROM sync_operations').all()).toEqual([{ operation_id: op.operationId }])
+})
+
+test('an imported week and 65,536-byte completion survive HTTP upload, independent restore and both exports', async () => {
+  const a = await device(), b = await device()
+  await connect(a)
+  const date = '2031-04-08'
+  const cue = '漢'.repeat(21_664) + 'ab'
+  const target = { kind: 'weight', pounds: 20, reps: 8 } as const
+  const workouts = ([{ date, weekday: 2 }, { date: '2031-04-13', weekday: 0 }] as const).map(slot => ({
+    destination: inspectSheetsOccurrence(slot, [], []),
+    plan: importedPlan(slot, [{ name: 'Goblet squat', instructions: slot.weekday ? cue : 'Pause.', targets: [target] }]),
+  }))
+  await a.local.saveImportedWeek(workouts)
+  await a.engine.run(true)
+  expect(await a.store.summary()).toMatchObject({ pending: 0, conflicts: 0 })
+  const completed = await a.local.complete(recordSet(startGuidedWorkout(workouts[0].plan, date), target, true))
+  expect(new TextEncoder().encode(JSON.stringify(completed)).length).toBe(65_536)
+  await a.engine.run(true)
+  expect(await a.store.summary()).toMatchObject({ pending: 0, conflicts: 0 })
+  await connect(b)
+  expect(await b.local.plans()).toEqual(expect.arrayContaining(workouts.map(row => row.plan)))
+  expect(await b.local.list()).toEqual([completed])
+  for (const period of ['day', 'week'] as const) {
+    const report = await readTrainingReport(b.open, period, date, localPersonId)
+    expect(report.sheets.rows[0]).toEqual(['CURRENT WEEK', date, 'Tue', 'Goblet squat', '20 lb×8', '20 lb×8', '', '', '', '', '', cue])
+  }
 })
 
 test('two independent databases sync confirmed history, offline edits, People associations and conflicts', async () => {
