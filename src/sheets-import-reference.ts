@@ -52,7 +52,7 @@ export const importReferenceSections = [
     paragraphs: [
       `Enter one set per segment. Separate sets with “${sheetsSetSeparator}” (a space, a pipe, a space). Repeat the full set for each occurrence, such as ${[weight, weight].map(formatCompactSet).join(sheetsSetSeparator)}.`,
       'Use ×, x or X with or without spaces. For example, 21 lb×10, 21 lbs x 10 and 21LBX10 all give separate weight and repetition fields. Capitalization of units and “per side” is optional. Preview labels freeform sets that use one text box.',
-      'Reps are nonnegative whole numbers. Pounds and seconds can be decimal. Use numbers without leading zeros or redundant decimal zeros. Append “ per side” for each side.',
+      'Reps are nonnegative whole numbers. Pounds and seconds can be decimal. Omit leading zeros. Pounds can include trailing decimal zeros, as in 21.50 lb x 10. Omit trailing decimal zeros for seconds. Append “ per side” for each side.',
       'Other notation is kept as text per segment. Set counts and rep ranges (3x8 or 3x8-12), kg, clock times (1:30), left or right labels, alternate units, and AMRAP have no structured interpretation. Commas, bare pipes and line breaks do not separate sets. When a set segment is empty, the remaining notation is kept together as one text target.',
       'In Actual only, Skipped and Skipped (reason) entries are ignored. Blank prescription cells and skip-only Actual cells add no targets.',
     ],

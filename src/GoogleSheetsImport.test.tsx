@@ -55,7 +55,7 @@ test('daily preview flags a likely typo only for the selected source and keeps g
   await selectDateAndDay('1', '2031-04-07')
   click(importAction)
   change('Paste Google Sheets cells', sheetsTsv([sheetsHeaders, [
-    'CURRENT WEEK', '', 'Mon', 'Squat', '21 lb x ten | Easy pace', '21lbsx10 | Easy pace', '', '', '', '', '', '21 lb x 10 if comfortable.',
+    'CURRENT WEEK', '', 'Mon', 'Squat', '21 lb x ten | Easy pace', '21.00lbsx10 | Easy pace', '', '', '', '', '', '21 lb x 10 if comfortable.',
   ]]))
   click('Preview import')
   expect(screen.getByText(/Check Squat, set 1/).textContent).toContain('21 lb x 10')
@@ -82,8 +82,10 @@ test('reviews and saves flexible prescriptions for all seven days with no extra 
   for (const name of ['Goblet squat', 'Step up', 'Deadlift', 'Calf raise', 'Lunge']) {
     for (const number of [1, 2]) {
       const heavier = name === 'Goblet squat' && number === 2
-      expect(valueOf(`${name} set ${number} pounds`)).toBe(heavier ? '25' : name === 'Lunge' ? '21.5' : '21')
-      expect(valueOf(`${name} set ${number} reps`)).toBe(heavier ? '8' : '10')
+      const decimal = name === 'Goblet squat' || name === 'Lunge'
+      const perSide = name === 'Lunge' && number === 2 ? ' per side' : ''
+      expect(valueOf(`${name} set ${number} pounds`)).toBe(heavier ? '25' : decimal ? '21.5' : '21')
+      expect(valueOf(`${name} set ${number} reps${perSide}`)).toBe(heavier ? '8' : '10')
     }
   }
   expect(valueOf('Leg extension set 1 machine position')).toBe('P9')
@@ -96,7 +98,7 @@ test('reviews and saves flexible prescriptions for all seven days with no extra 
   expect(circuit.instructions).toBe('Use 21 lb x 10 as a guide only.')
   expect(plannedSets(circuit)).toEqual(['3x8', '21 lb x ten', 'Easy pace'].map(value => ({ kind: 'freeform', value })))
   click('Start Workout')
-  expect(valueOf('Goblet squat set 1 pounds')).toBe('21')
+  expect(valueOf('Goblet squat set 1 pounds')).toBe('21.5')
   expect(screen.getByRole('progressbar').getAttribute('value')).toBe('0')
   click('Next Set')
   expect(valueOf('Goblet squat set 2 reps')).toBe('8')

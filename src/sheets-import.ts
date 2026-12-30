@@ -95,7 +95,11 @@ function readMeasurement(value: string): Performance | undefined {
   const reps = exactNumber(match[2])
   const perSide = match[3] ? { perSide: true } : {}
   const weight = weightTarget.exec(load)
-  if (weight) return { kind: 'weight', pounds: exactNumber(weight[1]), reps, ...perSide }
+  if (weight) {
+    // Strip only redundant fractional zeros before checking for rounding.
+    const pounds = exactNumber(weight[1].replace(/(\.\d*[1-9])0+$|\.0+$/u, '$1'))
+    return { kind: 'weight', pounds, reps, ...perSide }
+  }
   const machine = /^P\s*(\d+)$/iu.exec(load)
   if (machine) return { kind: 'machine', position: 'P' + machine[1], reps, ...perSide }
   if (/^body\s*weight$/iu.test(load)) return { kind: 'bodyweight', reps, ...perSide }

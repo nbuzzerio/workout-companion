@@ -74,6 +74,9 @@ test.each([
   ['21 lb×10', 21], ['21 lb × 10', 21], ['21 lbx10', 21], ['21 lb x 10', 21],
   ['21 lbs x 10', 21], ['21lbsx10', 21], ['21 LB X 10', 21],
   ['21.5 lb x 10', 21.5], ['21.5 lbs × 10', 21.5],
+  ['21.50 lb x 10', 21.5], ['21.00 lbs x 10', 21], ['21.500lbX10', 21.5],
+  ['21.0500 lbs × 10', 21.05], ['0.000 lb x 10', 0], ['0.00000100 lb x 10', 0.000001],
+  ['1e+21 lb x 10', 1e21],
 ] as const)('recognizes %s in both prescription sources and exports compact notation', (value, pounds) => {
   const cells = row('Goblet squat', value)
   cells[5] = 'Skipped | ' + value
@@ -98,7 +101,7 @@ test('recognizes mixed prescriptions in order without changing resistance labels
 })
 
 test('accepts varied spacing and case on per-side weights, bodyweight, bands and machines', () => {
-  const value = '  21.5LBS X10 PER  SIDE | body weightX6 per SIDE | Extra light Bandx10 per side | p 12x 8  '
+  const value = '  21.500LBS X10 PER  SIDE | body weightX6 per SIDE | Extra light Bandx10 per side | p 12x 8  '
   const [exercise] = parseSheetsWorkout(sheetsTsv([row('Circuit', value)])).exercises
   expect(exercise.targets.map(formatCompactSet)).toEqual([
     '21.5 lb×10 per side', 'Bodyweight×6 per side', 'Extra light band×10 per side', 'P12×8',
@@ -117,7 +120,10 @@ test('keeps extended freeform records and over-limit conversions intact', () => 
 test('keeps malformed, ambiguous and unsupported prescriptions verbatim', () => {
   for (const value of [
     '21..5 lb x 10', '21,5 lb x 10', '21 lb x -1', '-21 lb x 8', '21 lb x 10.5', '21 lb x',
-    '1e400 lb x 8', '21 lb x 9007199254740993', '021 lb x 10', '21 lb x 010', '21.50 lb x 10',
+    '1e400 lb x 8', '21 lb x 9007199254740993', '021 lb x 10', '21 lb x 010',
+    '021.500 lb x 10', '21. lb x 10', '.500 lb x 10', '21.50 lb x 10.0', '21.50 kg x 10',
+    '21.50000000000000100 lb x 10', '9007199254740993.00 lb x 10', `${'9'.repeat(309)}.00 lb x 10`,
+    `0.${'0'.repeat(324)}100 lb x 10`, 'Infinity lb x 10', 'NaN lb x 10', '35.50 sec',
     '21 kg x 10', 'P9A x 10', 'P x 10', 'band x 12', '3x8', '21 x 10', '21 lb x 8-12',
     '21 lb x 10|25 lb x 8', '21 lb x 10 | ', '21 lb x 10 + Red band x 8', 'Use 21 lb x 10 slowly', '21 lb x 10 per leg', '  Easy pace  ',
   ]) {
@@ -267,7 +273,7 @@ test('reads Actuals from legacy and edited exports and keeps blank and skip-only
   const blank = row('Optional cooldown', '')
   const { exercises } = parseSheetsWorkout(sheetsTsv([edited, legacy, skipped, blank]))
   expect(exercises).toEqual([
-    { name: 'Updated exercise', targets: [{ kind: 'freeform', value: '12.50 lb×6' }], actuals: [
+    { name: 'Updated exercise', targets: [{ kind: 'weight', pounds: 12.5, reps: 6 }], actuals: [
       { kind: 'bodyweight', reps: 0, perSide: true },
       { kind: 'machine', position: 'P10', reps: 12 },
       { kind: 'hold', seconds: 35, perSide: true },

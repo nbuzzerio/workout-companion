@@ -32,7 +32,7 @@ const monday = '2026-11-23'
 function legacyLegPlan() {
   return createPlan({ name: 'Legs', weekday: 1, workoutDate: monday, demo: false, exercises: [{
     id: 'squat', name: 'Squat', instructions: 'Keep your whole foot planted.', sets: [],
-    prescription: ['21 lbx10 | 25 lb x 8', 'Slow descent', '21 lb x ?', '21 lb x 10 | Easy'].map(value => ({ kind: 'freeform', value })),
+    prescription: ['21.500 lbx10 | 25.00 lb x 8', 'Slow descent', '21 lb x ?', '21 lb x 10 | Easy'].map(value => ({ kind: 'freeform', value })),
   }] })
 }
 
@@ -45,7 +45,8 @@ test('recognizes old freeform sets in the editor only and applies them on explic
   const before = await sync.batch()
   click('Edit this date')
   expect(screen.getByText(/Recognized sets in freeform text/)).toBeDefined()
-  expect(valueOf('Squat set 1 pounds')).toBe('21')
+  expect(valueOf('Squat set 1 pounds')).toBe('21.5')
+  expect(valueOf('Squat set 2 pounds')).toBe('25')
   expect(valueOf('Squat set 2 reps')).toBe('8')
   expect(valueOf('Squat set 3 performance')).toBe('Slow descent')
   expect(valueOf('Squat set 4 performance')).toBe('21 lb x ?')
@@ -57,13 +58,13 @@ test('recognizes old freeform sets in the editor only and applies them on explic
   change('Squat set 2 pounds', '26')
   click('Save workout plan')
   await screen.findByText('Workout plan saved.')
-  const sets = [{ kind: 'weight', pounds: 21, reps: 10 }, { kind: 'weight', pounds: 26, reps: 8 }]
+  const sets = [{ kind: 'weight', pounds: 21.5, reps: 10 }, { kind: 'weight', pounds: 26, reps: 8 }]
   expect(await store.plans()).toContainEqual({ ...plan, exercises: [{
     ...plan.exercises[0], sets, prescription: [...sets, ...plannedSets(plan.exercises[0]).slice(1)],
   }] })
   expect(await store.list()).toEqual([])
   click('Start Workout')
-  expect(valueOf('Squat set 1 pounds')).toBe('21')
+  expect(valueOf('Squat set 1 pounds')).toBe('21.5')
   expect(valueOf('Squat set 1 reps')).toBe('10')
 })
 
@@ -75,7 +76,7 @@ test.each(['active', 'completed'])('does not reinterpret an existing plan with a
   await ready('Edit this date')
   click('Edit this date')
   expect(screen.queryByText(/Recognized sets/)).toBeNull()
-  expect(valueOf('Squat set 1 performance')).toBe('21 lbx10 | 25 lb x 8')
+  expect(valueOf('Squat set 1 performance')).toBe('21.500 lbx10 | 25.00 lb x 8')
   click('Save workout plan')
   await screen.findByText('Workout plan saved.')
   expect(await store.plans()).toContainEqual(plan)
